@@ -10,6 +10,7 @@ import typer
 from nb_repro.adapters.secondary.env_adapter import LocalEnvironmentAdapter
 from nb_repro.adapters.secondary.fs_adapter import FsAdapter
 from nb_repro.adapters.secondary.kernel_adapter import JupyterKernelAdapter
+from nb_repro.adapters.secondary.pypi_adapter import PyPIRegistryAdapter
 from nb_repro.application.orchestrator import ReproducibilityOrchestrator
 from nb_repro.domain.models import ExecutionStatus, RuntimeConfig
 from nb_repro.domain.ports import ReproducibilityUseCase
@@ -27,6 +28,7 @@ def build_use_case() -> ReproducibilityUseCase:
         fs_port=FsAdapter(),
         env_port=LocalEnvironmentAdapter(),
         kernel_port=JupyterKernelAdapter(),
+        registry_port=PyPIRegistryAdapter(),
     )
 
 
@@ -58,15 +60,45 @@ def create_app(
             "-y",
             help="Confirmación no interactiva para ejecutar código del cuaderno.",
         ),
-        cell_timeout: float = typer.Option(60.0, help="Timeout por celda en segundos."),
-        doc_timeout: float = typer.Option(600.0, help="Timeout por documento en segundos."),
-        max_retries: int = typer.Option(1, help="Número máximo de reintentos."),
-        max_workdir_bytes: int = typer.Option(
-            100 * 1024 * 1024,
-            help="Tamaño máximo permitido del directorio de trabajo en bytes.",
+        cell_timeout: float = typer.Option(
+            60.0,
+            "--cell-timeout",
+            help="Timeout por celda en segundos.",
+        ),
+        doc_timeout: float = typer.Option(
+            300.0,
+            "--doc-timeout",
+            "--document-timeout",
+            help="Timeout acumulado por documento en segundos.",
+        ),
+        max_retries: int = typer.Option(
+            5,
+            "--max-retries",
+            help="Número máximo de ciclos de reintento por documento.",
+        ),
+        network_timeout: float = typer.Option(
+            15.0,
+            "--network-timeout",
+            help="Timeout de red para consultas e instalaciones en segundos.",
+        ),
+        max_workspace_mb: float = typer.Option(
+            500.0,
+            "--max-workspace-mb",
+            help="Tamaño máximo permitido del directorio de trabajo en megabytes.",
+        ),
+        rtol: float = typer.Option(
+            1e-5,
+            "--rtol",
+            help="Tolerancia relativa para comparación numérica.",
+        ),
+        atol: float = typer.Option(
+            1e-8,
+            "--atol",
+            help="Tolerancia absoluta para comparación numérica.",
         ),
         delete_retries: int = typer.Option(
             3,
+            "--delete-retries",
             help="Número de reintentos al limpiar temporales.",
         ),
     ) -> None:
@@ -89,13 +121,20 @@ def create_app(
             )
             raise typer.Exit(code=2)
 
+        if max_workspace_mb <= 0:
+            typer.echo("Error de argumentos: max_workspace_mb must be > 0.", err=True)
+            raise typer.Exit(code=2)
+
         try:
             config = RuntimeConfig(
                 cell_timeout=cell_timeout,
                 doc_timeout=doc_timeout,
                 max_retries=max_retries,
-                max_workdir_bytes=max_workdir_bytes,
+                network_timeout=network_timeout,
+                max_workdir_bytes=int(max_workspace_mb * 1024 * 1024),
                 delete_retries=delete_retries,
+                rtol=rtol,
+                atol=atol,
             )
         except ValueError as exc:
             typer.echo(f"Error de argumentos: {exc}", err=True)
@@ -127,6 +166,23 @@ def create_app(
 
         try:
             use_case = factory()
+            if target.is_dir():
+                batch = use_case.verify_target(
+                    target_path=str(target),
+                    config=config,
+                    safety_confirmed=safety_confirmed,
+                    output_dir=str(output_dir),
+                )
+                typer.echo(
+                    f"Lote procesado: {batch.matched_documents}/{batch.total_documents} coincidentes | "
+                    f"Discrepantes: {batch.mismatched_documents} | "
+                    f"Fallidos: {batch.failed_documents} | "
+                    f"Omitidos: {batch.skipped_documents}"
+                )
+                if batch.exact_match:
+                    raise typer.Exit(code=0)
+                raise typer.Exit(code=1)
+
             report = use_case.verify_notebook(
                 notebook_path=str(target),
                 config=config,

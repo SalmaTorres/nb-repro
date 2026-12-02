@@ -1,0 +1,322 @@
+"""Pure domain dependency resolver: module origin filtering, mapping, and wheel selection."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from packaging.specifiers import InvalidSpecifier, SpecifierSet
+from packaging.utils import InvalidWheelFilename, canonicalize_name, parse_wheel_filename
+from packaging.version import InvalidVersion, Version
+
+# Curated module-to-PyPI-distribution catalog for well-known divergent names (Tabla 7 + common ecosystem)
+CURATED_IMPORT_TO_PACKAGE: Mapping[str, str] = {
+    "Bio": "biopython",
+    "Crypto": "pycryptodome",
+    "IPython": "ipython",
+    "OpenSSL": "pyOpenSSL",
+    "PIL": "Pillow",
+    "attr": "attrs",
+    "bs4": "beautifulsoup4",
+    "cv2": "opencv-python",
+    "dateutil": "python-dateutil",
+    "docx": "python-docx",
+    "dotenv": "python-dotenv",
+    "faiss": "faiss-cpu",
+    "fitz": "PyMuPDF",
+    "git": "GitPython",
+    "googleapiclient": "google-api-python-client",
+    "jupyter_client": "jupyter-client",
+    "jwt": "PyJWT",
+    "lxml": "lxml",
+    "magic": "python-magic",
+    "nbformat": "nbformat",
+    "pkg_resources": "setuptools",
+    "pptx": "python-pptx",
+    "serial": "pyserial",
+    "skimage": "scikit-image",
+    "sklearn": "scikit-learn",
+    "telegram": "python-telegram-bot",
+    "usb": "pyusb",
+    "wx": "wxPython",
+    "yaml": "PyYAML",
+    "zmq": "pyzmq",
+}
+
+# Known ambiguous import names that map to multiple competing PyPI distributions
+AMBIGUOUS_IMPORT_CANDIDATES: Mapping[str, tuple[str, ...]] = {
+    "google": ("protobuf", "google-cloud-core", "google-auth"),
+    "mpl_toolkits": ("matplotlib", "basemap"),
+}
+
+_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_VALID_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+@dataclass(frozen=True, slots=True)
+class ModuleOriginDecision:
+    """Result of classifying whether a missing module is external, stdlib, or local."""
+
+    is_external_candidate: bool
+    reason: str
+    top_module: str
+    candidate_packages: tuple[str, ...] = ()
+    mapping_source: str = ""
+    requires_record_verification: bool = True
+    is_ambiguous: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class WheelCandidate:
+    """Selected binary wheel metadata validated against PEP 440 and target environment tags."""
+
+    package_name: str
+    version: str
+    filename: str
+    url: str
+    sha256: str
+    requires_python: str | None
+    tag_rank: int
+
+
+@dataclass(frozen=True, slots=True)
+class WheelSelectionResult:
+    """Outcome of evaluating PyPI release metadata for compatibility and determinism."""
+
+    selected: WheelCandidate | None
+    reason: str
+    evaluated_releases: int = 0
+    evaluated_files: int = 0
+    compatible_versions: tuple[str, ...] = ()
+
+
+def evaluate_module_origin(
+    top_module: str,
+    *,
+    stdlib_modules: frozenset[str],
+    has_local_module: bool,
+    optional_package_hint: str | None = None,
+    extra_catalog: Mapping[str, str | tuple[str, ...]] | None = None,
+) -> ModuleOriginDecision:
+    """Filter stdlib/local modules and determine candidate PyPI packages without assuming identity."""
+    clean_mod = top_module.strip()
+    if not clean_mod or not _VALID_IDENT_RE.match(clean_mod):
+        return ModuleOriginDecision(
+            is_external_candidate=False,
+            reason="invalid_module_identifier",
+            top_module=clean_mod,
+        )
+
+    if clean_mod in stdlib_modules:
+        return ModuleOriginDecision(
+            is_external_candidate=False,
+            reason="standard_library_module",
+            top_module=clean_mod,
+        )
+
+    if has_local_module:
+        return ModuleOriginDecision(
+            is_external_candidate=False,
+            reason="local_module_not_installable",
+            top_module=clean_mod,
+        )
+
+    if extra_catalog and clean_mod in extra_catalog:
+        mapped = extra_catalog[clean_mod]
+        if isinstance(mapped, tuple):
+            if len(mapped) != 1:
+                return ModuleOriginDecision(
+                    is_external_candidate=False,
+                    reason="ambiguous_catalog_mapping",
+                    top_module=clean_mod,
+                    candidate_packages=mapped,
+                    mapping_source="custom_catalog",
+                    is_ambiguous=True,
+                )
+            return ModuleOriginDecision(
+                is_external_candidate=True,
+                reason="curated_catalog_match",
+                top_module=clean_mod,
+                candidate_packages=(mapped[0],),
+                mapping_source="curated_catalog",
+                requires_record_verification=True,
+            )
+        return ModuleOriginDecision(
+            is_external_candidate=True,
+            reason="curated_catalog_match",
+            top_module=clean_mod,
+            candidate_packages=(mapped,),
+            mapping_source="curated_catalog",
+            requires_record_verification=True,
+        )
+
+    if optional_package_hint:
+        return ModuleOriginDecision(
+            is_external_candidate=True,
+            reason="optional_dependency_hint",
+            top_module=clean_mod,
+            candidate_packages=(optional_package_hint,),
+            mapping_source="optional_dependency_hint",
+            requires_record_verification=True,
+        )
+
+    if clean_mod in CURATED_IMPORT_TO_PACKAGE:
+        pkg = CURATED_IMPORT_TO_PACKAGE[clean_mod]
+        return ModuleOriginDecision(
+            is_external_candidate=True,
+            reason="curated_catalog_match",
+            top_module=clean_mod,
+            candidate_packages=(pkg,),
+            mapping_source="curated_catalog",
+            requires_record_verification=True,
+        )
+
+    if clean_mod in AMBIGUOUS_IMPORT_CANDIDATES:
+        return ModuleOriginDecision(
+            is_external_candidate=False,
+            reason="ambiguous_import_mapping",
+            top_module=clean_mod,
+            candidate_packages=AMBIGUOUS_IMPORT_CANDIDATES[clean_mod],
+            mapping_source="ambiguous_catalog",
+            is_ambiguous=True,
+        )
+
+    normalized = canonicalize_name(clean_mod)
+    return ModuleOriginDecision(
+        is_external_candidate=True,
+        reason="normalized_candidate_requires_record_verification",
+        top_module=clean_mod,
+        candidate_packages=(normalized,),
+        mapping_source="pypi_record_verified",
+        requires_record_verification=True,
+    )
+
+
+def _is_requires_python_compatible(
+    requires_python: str | None,
+    target_python_version: tuple[int, int, int],
+) -> bool:
+    if not requires_python or not requires_python.strip():
+        return True
+    try:
+        spec = SpecifierSet(requires_python.strip())
+    except InvalidSpecifier:
+        return False
+    target_str = (
+        f"{target_python_version[0]}.{target_python_version[1]}.{target_python_version[2]}"
+    )
+    return spec.contains(target_str, prereleases=True)
+
+
+def select_compatible_wheel(
+    metadata: Mapping[str, Any],
+    *,
+    package_name: str,
+    target_python_version: tuple[int, int, int],
+    supported_tags: Sequence[str],
+) -> WheelSelectionResult:
+    """Deterministically select the highest compatible non-yanked binary wheel."""
+    releases = metadata.get("releases")
+    if not isinstance(releases, Mapping) or not releases:
+        return WheelSelectionResult(
+            selected=None,
+            reason="no_releases_found",
+        )
+
+    info = metadata.get("info")
+    default_req_py = info.get("requires_python") if isinstance(info, Mapping) else None
+    tag_rank_map = {tag: idx for idx, tag in enumerate(supported_tags)}
+    canonical_pkg = canonicalize_name(package_name)
+
+    evaluated_releases = 0
+    evaluated_files = 0
+    compatible: list[tuple[Version, int, str, WheelCandidate]] = []
+    compatible_ver_strs: set[str] = set()
+
+    for ver_str, files in releases.items():
+        if not isinstance(files, Sequence) or isinstance(files, (str, bytes)):
+            continue
+        evaluated_releases += 1
+        try:
+            parsed_ver = Version(str(ver_str))
+        except InvalidVersion:
+            continue
+        if parsed_ver.is_prerelease or parsed_ver.is_devrelease:
+            continue
+
+        for file_info in files:
+            if not isinstance(file_info, Mapping):
+                continue
+            evaluated_files += 1
+            if file_info.get("yanked", False):
+                continue
+            if file_info.get("packagetype") != "bdist_wheel":
+                continue
+
+            filename = str(file_info.get("filename") or "")
+            url = str(file_info.get("url") or "")
+            digests = file_info.get("digests")
+            sha256 = str(digests.get("sha256") or "") if isinstance(digests, Mapping) else ""
+            if not filename.lower().endswith(".whl") or not url or not _SHA256_RE.match(sha256):
+                continue
+
+            req_py = file_info.get("requires_python")
+            effective_req_py = req_py if isinstance(req_py, str) and req_py.strip() else (
+                default_req_py if isinstance(default_req_py, str) else None
+            )
+            if not _is_requires_python_compatible(effective_req_py, target_python_version):
+                continue
+
+            try:
+                wheel_dist, _wheel_ver, _build, wheel_tags = parse_wheel_filename(filename)
+            except InvalidWheelFilename:
+                continue
+            if canonicalize_name(wheel_dist) != canonical_pkg:
+                continue
+
+            matching_ranks = [
+                tag_rank_map[str(tag)]
+                for tag in wheel_tags
+                if str(tag) in tag_rank_map
+            ]
+            if not matching_ranks:
+                continue
+            best_rank = min(matching_ranks)
+
+            candidate = WheelCandidate(
+                package_name=str(info.get("name") or package_name)
+                if isinstance(info, Mapping)
+                else package_name,
+                version=str(parsed_ver),
+                filename=filename,
+                url=url,
+                sha256=sha256.lower(),
+                requires_python=effective_req_py,
+                tag_rank=best_rank,
+            )
+            # Sort key maximizes Version, minimizes tag_rank, and breaks remaining ties deterministically
+            compatible.append((parsed_ver, -best_rank, filename, candidate))
+            compatible_ver_strs.add(str(parsed_ver))
+
+    if not compatible:
+        return WheelSelectionResult(
+            selected=None,
+            reason="no_compatible_wheel",
+            evaluated_releases=evaluated_releases,
+            evaluated_files=evaluated_files,
+        )
+
+    compatible.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+    selected = compatible[0][3]
+    ordered_versions = tuple(
+        sorted(compatible_ver_strs, key=Version, reverse=True)
+    )
+    return WheelSelectionResult(
+        selected=selected,
+        reason="selected_highest_compatible_wheel",
+        evaluated_releases=evaluated_releases,
+        evaluated_files=evaluated_files,
+        compatible_versions=ordered_versions,
+    )

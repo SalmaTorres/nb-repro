@@ -13,6 +13,7 @@ from typer.testing import CliRunner
 from nb_repro.adapters.primary import cli
 from nb_repro.adapters.secondary.fs_adapter import FsAdapter
 from nb_repro.domain.models import (
+    BatchReport,
     CellOutput,
     CellResult,
     CodeCell,
@@ -211,6 +212,80 @@ class TestFsAdapter:
         with pytest.raises(NotebookReadError):
             adapter.read_notebook(str(bad_nb))
 
+    def test_read_nonexistent_notebook_raises_file_not_found(self, tmp_path: Path) -> None:
+        adapter = FsAdapter()
+        with pytest.raises(FileNotFoundError):
+            adapter.read_notebook(str(tmp_path / "missing.ipynb"))
+
+    def test_lossless_roundtrip_preserves_code_markdown_raw_metadata_outputs_and_counts(
+        self, tmp_path: Path
+    ) -> None:
+        adapter = FsAdapter()
+        nb_path = tmp_path / "full_roundtrip.ipynb"
+        out_path = tmp_path / "full_written.ipynb"
+
+        nb = nbformat.v4.new_notebook(
+            cells=[
+                nbformat.v4.new_markdown_cell(
+                    source="# Analysis\nDetails",
+                    id="md-0",
+                    metadata={"tags": ["section-1"], "collapsed": False},
+                ),
+                nbformat.v4.new_raw_cell(
+                    source="raw-latex-content",
+                    id="raw-1",
+                    metadata={"format": "text/latex"},
+                ),
+                nbformat.v4.new_code_cell(
+                    source="a = 21\na * 2",
+                    id="code-2",
+                    execution_count=7,
+                    metadata={"scrolled": True, "tags": ["calc"]},
+                    outputs=[
+                        nbformat.v4.new_output("stream", name="stdout", text="ok\n"),
+                        nbformat.v4.new_output(
+                            "execute_result",
+                            execution_count=7,
+                            data={"text/plain": "42", "text/html": "<b>42</b>"},
+                            metadata={"isolated": True},
+                        ),
+                    ],
+                ),
+            ],
+            metadata={
+                "kernelspec": {"name": "python3", "language": "python", "display_name": "Python 3"},
+                "language_info": {"name": "python", "version": "3.12.0"},
+                "custom_nb_flag": {"seed": 99},
+            },
+        )
+        nbformat.write(nb, nb_path)
+
+        doc = adapter.read_notebook(str(nb_path))
+        assert len(doc.cells) == 1
+        assert len(doc.all_cells) == 3
+        adapter.write_notebook(doc, str(out_path))
+
+        orig_json = json.loads(nb_path.read_text(encoding="utf-8"))
+        written_json = json.loads(out_path.read_text(encoding="utf-8"))
+        assert written_json == orig_json
+
+    def test_discover_notebooks_excludes_vcs_venv_and_output_dir(self, tmp_path: Path) -> None:
+        adapter = FsAdapter()
+        repo = tmp_path / "repo"
+        (repo / "sub").mkdir(parents=True)
+        (repo / "a.ipynb").write_text("{}", encoding="utf-8")
+        (repo / "sub" / "b.ipynb").write_text("{}", encoding="utf-8")
+        (repo / ".git").mkdir()
+        (repo / ".git" / "ignored.ipynb").write_text("{}", encoding="utf-8")
+        (repo / ".venv").mkdir()
+        (repo / ".venv" / "ignored.ipynb").write_text("{}", encoding="utf-8")
+        out_dir = repo / "nb_repro_output"
+        out_dir.mkdir()
+        (out_dir / "generated.ipynb").write_text("{}", encoding="utf-8")
+
+        found = adapter.discover_notebooks(str(repo), exclude_dir=str(out_dir))
+        assert [Path(p).relative_to(repo).as_posix() for p in found] == ["a.ipynb", "sub/b.ipynb"]
+
     def test_write_report_creates_json_in_output_dir(self, tmp_path: Path) -> None:
         adapter = FsAdapter()
         out_dir = tmp_path / "reports"
@@ -399,3 +474,71 @@ class TestCliPrimaryAdapter:
         result = runner.invoke(app, [str(nb_file), "--yes"])
 
         assert result.exit_code == 130
+
+    def test_cli_directory_target_and_chapter4_options(self, tmp_path: Path) -> None:
+        target_dir = tmp_path / "notebooks"
+        target_dir.mkdir()
+        out_dir = tmp_path / "out"
+
+        doc_report = self._make_report(ExecutionStatus.MATCHED, exact_match=True)
+        mock_use_case = MagicMock()
+        mock_use_case.verify_target.return_value = BatchReport(
+            target_path=str(target_dir),
+            safety_confirmed=True,
+            total_documents=1,
+            matched_documents=1,
+            mismatched_documents=0,
+            failed_documents=0,
+            skipped_documents=0,
+            document_reports=(doc_report,),
+        )
+
+        runner = CliRunner()
+        app = cli.create_app(use_case_factory=lambda: mock_use_case)
+        result = runner.invoke(
+            app,
+            [
+                str(target_dir),
+                "--output-dir",
+                str(out_dir),
+                "--yes",
+                "--cell-timeout",
+                "45",
+                "--document-timeout",
+                "240",
+                "--max-retries",
+                "3",
+                "--network-timeout",
+                "10",
+                "--max-workspace-mb",
+                "250",
+                "--rtol",
+                "1e-4",
+                "--atol",
+                "1e-7",
+            ],
+        )
+
+        assert result.exit_code == 0, result.output
+        mock_use_case.verify_target.assert_called_once()
+        cfg = mock_use_case.verify_target.call_args.kwargs["config"]
+        assert cfg.cell_timeout == 45.0
+        assert cfg.doc_timeout == 240.0
+        assert cfg.max_retries == 3
+        assert cfg.network_timeout == 10.0
+        assert cfg.max_workdir_bytes == 250 * 1024 * 1024
+        assert cfg.rtol == 1e-4
+        assert cfg.atol == 1e-7
+
+        # Empty or failing batch returns exit code 1
+        mock_use_case.verify_target.return_value = BatchReport(
+            target_path=str(target_dir),
+            safety_confirmed=True,
+            total_documents=0,
+            matched_documents=0,
+            mismatched_documents=0,
+            failed_documents=0,
+            skipped_documents=0,
+        )
+        empty_res = runner.invoke(app, [str(target_dir), "--yes"])
+        assert empty_res.exit_code == 1

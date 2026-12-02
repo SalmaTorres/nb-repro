@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import importlib.metadata as importlib_metadata
+import json
 import os
+import re
 import shutil
-import site
 import subprocess
 import sys
 import venv
@@ -13,6 +15,18 @@ from pathlib import Path
 from nb_repro.domain.models import KernelExecutionError
 
 _MIN_PYTHON = (3, 12)
+_DIST_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
+
+
+def _normalize_dist_name(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _isolated_probe_env() -> dict[str, str]:
+    env = os.environ.copy()
+    env["PYTHONNOUSERSITE"] = "1"
+    env.pop("PYTHONPATH", None)
+    return env
 
 
 def _probe_python_version(executable: str) -> tuple[int, int, int] | None:
@@ -61,25 +75,29 @@ class LocalEnvironmentAdapter:
             sys.version_info.micro,
         )
 
-    def discover_python_interpreters(
+    def discover_python_candidates(
         self,
         target_version: tuple[int, int, int] | None = None,
-    ) -> tuple[str, ...]:
-        """Discover local Python 3.12+ executables compatible with target_version."""
+    ) -> tuple[tuple[str, tuple[int, int, int]], ...]:
+        """Discover local Python 3.12+ executables and their probed versions."""
         raw_candidates: list[str] = [sys.executable]
         base_exe = getattr(sys, "_base_executable", None)
         if isinstance(base_exe, str) and base_exe:
             raw_candidates.append(base_exe)
 
-        for cmd_name in ("python3.12", "python3.13", "python3", "python"):
+        for cmd_name in ("python3.12", "python3.13", "python3.14", "python3", "python"):
             found = shutil.which(cmd_name)
             if found:
                 raw_candidates.append(found)
 
         if os.name == "nt":
-            local_app = os.environ.get("LOCALAPPDATA")
-            if local_app:
-                py_root = Path(local_app) / "Programs" / "Python"
+            search_roots: list[Path] = []
+            for env_var in ("LOCALAPPDATA", "ProgramFiles"):
+                base_dir = os.environ.get(env_var)
+                if base_dir:
+                    search_roots.append(Path(base_dir) / "Programs" / "Python")
+                    search_roots.append(Path(base_dir))
+            for py_root in search_roots:
                 if py_root.is_dir():
                     for candidate in sorted(py_root.glob("Python3*/python.exe")):
                         raw_candidates.append(str(candidate))
@@ -110,12 +128,20 @@ class LocalEnvironmentAdapter:
             compatible.append((exact_minor_rank, version, str(path_obj)))
 
         compatible.sort(key=lambda item: (item[0], item[1]))
-        return tuple(item[2] for item in compatible)
+        return tuple((item[2], item[1]) for item in compatible)
+
+    def discover_python_interpreters(
+        self,
+        target_version: tuple[int, int, int] | None = None,
+    ) -> tuple[str, ...]:
+        """Discover local Python 3.12+ executables compatible with target_version."""
+        return tuple(exe for exe, _ver in self.discover_python_candidates(target_version))
 
     def create_isolated_venv(
         self,
         venv_dir: str,
         python_executable: str | None = None,
+        network_timeout: float = 15.0,
     ) -> str:
         """Create an isolated venv with ipykernel available and return its Python path."""
         venv_path = Path(venv_dir)
@@ -143,41 +169,73 @@ class LocalEnvironmentAdapter:
         if self._has_ipykernel(str(venv_python)):
             return str(venv_python)
 
-        # If base interpreter already has ipykernel, bridge its site-packages first (fast offline path)
-        if self._has_ipykernel(base_exe):
-            base_paths = self._get_base_site_paths(base_exe)
-            if base_paths:
-                py_ver = _probe_python_version(str(venv_python)) or self.get_host_python_version()
-                sp_dir = _venv_site_packages(venv_path, py_ver)
-                sp_dir.mkdir(parents=True, exist_ok=True)
-                (sp_dir / "_nb_repro_kernel.pth").write_text(
-                    "\n".join(base_paths) + "\n",
-                    encoding="utf-8",
-                )
-                if self._has_ipykernel(str(venv_python)):
-                    return str(venv_python)
+        pip_env = _isolated_probe_env()
+        pip_env["VIRTUAL_ENV"] = str(venv_path)
+        pip_env["PIP_REQUIRE_VIRTUALENV"] = "1"
 
-        # Try offline cached wheel installation, then online pip
+        # 1. Try offline cached binary wheels first
         subprocess.run(
-            [str(venv_python), "-m", "pip", "install", "--no-index", "--quiet", "ipykernel"],
+            [
+                str(venv_python),
+                "-m",
+                "pip",
+                "install",
+                "--no-index",
+                "--only-binary=:all:",
+                "--quiet",
+                "ipykernel",
+            ],
+            env=pip_env,
             capture_output=True,
             text=True,
+            timeout=max(10.0, network_timeout),
             check=False,
         )
         if self._has_ipykernel(str(venv_python)):
             return str(venv_python)
 
-        subprocess.run(
-            [str(venv_python), "-m", "pip", "install", "--quiet", "ipykernel"],
-            capture_output=True,
-            text=True,
-            check=False,
+        # 2. Try online binary-only pip install bounded by network_timeout
+        if network_timeout > 0:
+            pip_timeout = str(max(1, int(round(network_timeout))))
+            try:
+                subprocess.run(
+                    [
+                        str(venv_python),
+                        "-m",
+                        "pip",
+                        "install",
+                        "--only-binary=:all:",
+                        "--timeout",
+                        pip_timeout,
+                        "--retries",
+                        "0",
+                        "--quiet",
+                        "ipykernel",
+                    ],
+                    env=pip_env,
+                    capture_output=True,
+                    text=True,
+                    timeout=network_timeout + 5.0,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired:
+                pass
+            if self._has_ipykernel(str(venv_python)):
+                return str(venv_python)
+
+        # 3. Offline fallback without host site-packages leakage:
+        # copy ONLY ipykernel's own runtime closure into venv's site-packages (no .pth files).
+        venv_ver = _probe_python_version(str(venv_python))
+        host_ver = self.get_host_python_version()
+        if venv_ver is not None and venv_ver[:2] == host_ver[:2]:
+            sp_dir = _venv_site_packages(venv_path, venv_ver)
+            if self._provision_ipykernel_closure_from_host(sp_dir):
+                if self._has_ipykernel(str(venv_python)):
+                    return str(venv_python)
+
+        raise KernelExecutionError(
+            "Unable to provision ipykernel inside isolated venv."
         )
-        if not self._has_ipykernel(str(venv_python)):
-            raise KernelExecutionError(
-                "Unable to provision ipykernel inside isolated venv."
-            )
-        return str(venv_python)
 
     def build_clean_env(self, venv_dir: str, workdir: str) -> dict[str, str]:
         """Export sanitized environment whitelist for the isolated kernel process."""
@@ -192,6 +250,7 @@ class LocalEnvironmentAdapter:
             "PATH": combined_path,
             "VIRTUAL_ENV": str(venv_path),
             "PIP_REQUIRE_VIRTUALENV": "1",
+            "PYTHONNOUSERSITE": "1",
             "HOME": str(work_path),
             "TEMP": str(work_path),
             "TMP": str(work_path),
@@ -203,10 +262,144 @@ class LocalEnvironmentAdapter:
 
         return clean_env
 
+    def get_python_version(self, python_executable: str) -> tuple[int, int, int]:
+        """Probe (major, minor, micro) version of python_executable."""
+        version = _probe_python_version(python_executable)
+        if version is None:
+            return self.get_host_python_version()
+        return version
+
+    def get_stdlib_modules(self, python_executable: str) -> frozenset[str]:
+        """Query sys.stdlib_module_names from the target Python interpreter."""
+        proc = subprocess.run(
+            [
+                python_executable,
+                "-c",
+                "import json, sys; print(json.dumps(sorted(sys.stdlib_module_names)))",
+            ],
+            env=_isolated_probe_env(),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if proc.returncode == 0:
+            try:
+                parsed = json.loads(proc.stdout)
+                if isinstance(parsed, list):
+                    return frozenset(str(m) for m in parsed)
+            except ValueError:
+                pass
+        return frozenset(sys.stdlib_module_names)
+
+    def get_wheel_tags(self, python_executable: str) -> tuple[str, ...]:
+        """Query ordered PEP 425/600 wheel tags supported by python_executable."""
+        proc = subprocess.run(
+            [
+                python_executable,
+                "-c",
+                "import json; from packaging.tags import sys_tags; print(json.dumps([str(t) for t in sys_tags()]))",
+            ],
+            env=_isolated_probe_env(),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if proc.returncode == 0:
+            try:
+                parsed = json.loads(proc.stdout)
+                if isinstance(parsed, list) and parsed:
+                    return tuple(str(t) for t in parsed)
+            except ValueError:
+                pass
+        from packaging.tags import sys_tags
+
+        return tuple(str(t) for t in sys_tags())
+
+    def get_installed_packages(self, python_executable: str) -> dict[str, str]:
+        """Return normalized installed package names and versions in the target venv."""
+        proc = subprocess.run(
+            [
+                python_executable,
+                "-c",
+                (
+                    "import importlib.metadata as m, json; "
+                    "print(json.dumps({(d.metadata.get('Name') or ''): d.version "
+                    "for d in m.distributions() if d.metadata.get('Name')}))"
+                ),
+            ],
+            env=_isolated_probe_env(),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if proc.returncode == 0:
+            try:
+                parsed = json.loads(proc.stdout)
+                if isinstance(parsed, dict):
+                    return {
+                        _normalize_dist_name(str(k)): str(v)
+                        for k, v in parsed.items()
+                        if k
+                    }
+            except ValueError:
+                pass
+        return {}
+
+    def install_wheel_package(
+        self,
+        python_executable: str,
+        wheel_path: str,
+        network_timeout: float = 15.0,
+    ) -> tuple[bool, str]:
+        """Install a verified wheel exclusively into the isolated venv, letting pip resolve transitives."""
+        exe_path = Path(python_executable)
+        venv_dir = exe_path.parent.parent
+        pip_env = _isolated_probe_env()
+        pip_env["VIRTUAL_ENV"] = str(venv_dir)
+        pip_env["PIP_REQUIRE_VIRTUALENV"] = "1"
+        pip_timeout = str(max(1, int(round(network_timeout))))
+
+        cmd = [
+            python_executable,
+            "-m",
+            "pip",
+            "install",
+            "--only-binary=:all:",
+            "--timeout",
+            pip_timeout,
+            "--retries",
+            "0",
+            "--no-input",
+            "--quiet",
+            wheel_path,
+        ]
+        try:
+            proc = subprocess.run(
+                cmd,
+                env=pip_env,
+                capture_output=True,
+                text=True,
+                timeout=max(15.0, network_timeout * 4.0),
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            return (False, f"pip install timed out after {exc.timeout}s")
+        except OSError as exc:
+            return (False, f"pip install OS error: {exc}")
+
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or f"pip exited with code {proc.returncode}").strip()
+            return (False, detail)
+        return (True, "")
+
     @staticmethod
     def _has_ipykernel(python_exe: str) -> bool:
         proc = subprocess.run(
             [python_exe, "-c", "import ipykernel"],
+            env=_isolated_probe_env(),
             capture_output=True,
             text=True,
             timeout=10,
@@ -215,31 +408,74 @@ class LocalEnvironmentAdapter:
         return proc.returncode == 0
 
     @staticmethod
-    def _get_base_site_paths(base_exe: str) -> list[str]:
-        if Path(base_exe).resolve() == Path(sys.executable).resolve():
-            candidates = list(site.getsitepackages()) + [site.getusersitepackages()]
-            return [p for p in candidates if Path(p).is_dir()]
-
-        proc = subprocess.run(
-            [
-                base_exe,
-                "-c",
-                (
-                    "import json, site; "
-                    "print(json.dumps(list(site.getsitepackages()) + [site.getusersitepackages()]))"
-                ),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-        if proc.returncode != 0:
-            return []
-        import json
-
+    def _iter_dist_requirements(dist: importlib_metadata.Distribution) -> list[str]:
+        reqs = dist.requires or []
+        names: list[str] = []
         try:
-            parsed = json.loads(proc.stdout)
-        except ValueError:
-            return []
-        return [str(p) for p in parsed if isinstance(p, str) and Path(p).is_dir()]
+            from packaging.requirements import Requirement
+        except ImportError:
+            Requirement = None  # type: ignore[assignment]
+
+        for raw_req in reqs:
+            if Requirement is not None:
+                try:
+                    req = Requirement(raw_req)
+                except Exception:  # noqa: BLE001
+                    continue
+                if req.marker is not None and not req.marker.evaluate():
+                    continue
+                names.append(_normalize_dist_name(req.name))
+            else:
+                if ";" in raw_req and "extra ==" in raw_req:
+                    continue
+                match = _DIST_NAME_RE.match(raw_req)
+                if match:
+                    names.append(_normalize_dist_name(match.group(1)))
+        return names
+
+    def _provision_ipykernel_closure_from_host(self, target_site_packages: Path) -> bool:
+        """Copy only ipykernel and its transitive runtime dependencies into target site-packages."""
+        dist_by_name: dict[str, importlib_metadata.Distribution] = {}
+        for dist in importlib_metadata.distributions():
+            name = dist.metadata.get("Name")
+            if name:
+                dist_by_name.setdefault(_normalize_dist_name(name), dist)
+
+        if "ipykernel" not in dist_by_name:
+            return False
+
+        queue = ["ipykernel"]
+        visited: set[str] = set()
+        target_site_packages.mkdir(parents=True, exist_ok=True)
+        resolved_target = target_site_packages.resolve()
+
+        while queue:
+            current = queue.pop(0)
+            if current in visited:
+                continue
+            dist = dist_by_name.get(current)
+            if dist is None:
+                continue
+            visited.add(current)
+
+            for rel_file in dist.files or ():
+                rel_parts = rel_file.parts
+                if not rel_parts or rel_parts[0] == ".." or rel_parts[0] == "__pycache__":
+                    continue
+                if "__pycache__" in rel_parts or rel_file.suffix == ".pyc":
+                    continue
+                src_path = Path(dist.locate_file(rel_file))
+                if not src_path.is_file():
+                    continue
+                dst_path = (target_site_packages / rel_file).resolve()
+                if not dst_path.is_relative_to(resolved_target):
+                    continue
+                dst_path.parent.mkdir(parents=True, exist_ok=True)
+                if not dst_path.exists():
+                    shutil.copy2(src_path, dst_path)
+
+            for dep_name in self._iter_dist_requirements(dist):
+                if dep_name not in visited:
+                    queue.append(dep_name)
+
+        return True

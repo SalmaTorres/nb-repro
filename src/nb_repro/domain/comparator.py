@@ -1,11 +1,13 @@
-"""Pure domain exact output comparator for notebook reproducibility.
+"""Pure domain output comparator for notebook reproducibility.
 
 Pairs original and executed cells by cell id first, falling back to (index, source),
-and performs exact field-by-field comparison of CellOutput sequences.
+and compares CellOutput sequences using exact comparison with configurable rtol/atol
+for scalar numeric text representations.
 """
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict, deque
 from dataclasses import dataclass
 
@@ -33,7 +35,35 @@ class ComparisonResult:
     unmatched_executed_indices: tuple[int, ...] = ()
 
 
-def _outputs_equal(expected: CellOutput, actual: CellOutput) -> tuple[bool, str | None]:
+def _try_parse_finite_float(raw: object) -> float | None:
+    if not isinstance(raw, str):
+        return None
+    stripped = raw.strip()
+    if not stripped or any(ch.isspace() for ch in stripped):
+        return None
+    try:
+        val = float(stripped)
+    except ValueError:
+        return None
+    return val if math.isfinite(val) else None
+
+
+def _text_values_match(expected: str | None, actual: str | None, rtol: float, atol: float) -> bool:
+    if expected == actual:
+        return True
+    exp_num = _try_parse_finite_float(expected)
+    act_num = _try_parse_finite_float(actual)
+    if exp_num is not None and act_num is not None:
+        return math.isclose(exp_num, act_num, rel_tol=rtol, abs_tol=atol)
+    return False
+
+
+def _outputs_equal(
+    expected: CellOutput,
+    actual: CellOutput,
+    rtol: float = 1e-5,
+    atol: float = 1e-8,
+) -> tuple[bool, str | None]:
     if expected.output_type != actual.output_type:
         return False, (
             f"output_type mismatch: expected {expected.output_type!r}, "
@@ -41,7 +71,7 @@ def _outputs_equal(expected: CellOutput, actual: CellOutput) -> tuple[bool, str 
         )
     if expected.name != actual.name:
         return False, f"stream name mismatch: expected {expected.name!r}, got {actual.name!r}"
-    if expected.text != actual.text:
+    if not _text_values_match(expected.text, actual.text, rtol=rtol, atol=atol):
         return False, "text output mismatch"
     if expected.data != actual.data:
         expected_keys = set(expected.data.keys())
@@ -51,8 +81,22 @@ def _outputs_equal(expected: CellOutput, actual: CellOutput) -> tuple[bool, str 
                 f"data MIME keys mismatch: expected {sorted(expected_keys)}, "
                 f"got {sorted(actual_keys)}"
             )
-        differing = sorted(k for k in expected_keys if expected.data[k] != actual.data[k])
-        return False, f"data content mismatch on MIME keys {differing}"
+        differing: list[str] = []
+        for k in sorted(expected_keys):
+            exp_val = expected.data[k]
+            act_val = actual.data[k]
+            if exp_val == act_val:
+                continue
+            if k == "text/plain" and _text_values_match(
+                exp_val if isinstance(exp_val, str) else None,
+                act_val if isinstance(act_val, str) else None,
+                rtol=rtol,
+                atol=atol,
+            ):
+                continue
+            differing.append(k)
+        if differing:
+            return False, f"data content mismatch on MIME keys {differing}"
     if expected.ename != actual.ename:
         return False, f"ename mismatch: expected {expected.ename!r}, got {actual.ename!r}"
     if expected.evalue != actual.evalue:
@@ -65,6 +109,8 @@ def _outputs_equal(expected: CellOutput, actual: CellOutput) -> tuple[bool, str 
 def _compare_cell_outputs(
     original_outputs: tuple[CellOutput, ...],
     executed_outputs: tuple[CellOutput, ...],
+    rtol: float = 1e-5,
+    atol: float = 1e-8,
 ) -> tuple[bool, str | None]:
     if len(original_outputs) != len(executed_outputs):
         return False, (
@@ -72,7 +118,7 @@ def _compare_cell_outputs(
             f"got {len(executed_outputs)}"
         )
     for out_idx, (orig_out, exec_out) in enumerate(zip(original_outputs, executed_outputs)):
-        equal, reason = _outputs_equal(orig_out, exec_out)
+        equal, reason = _outputs_equal(orig_out, exec_out, rtol=rtol, atol=atol)
         if not equal:
             return False, f"Output[{out_idx}] {reason}"
     return True, None
@@ -110,7 +156,12 @@ def _pair_executed_cell(
     return None, MatchMethod.UNMATCHED
 
 
-def compare_notebooks(original: NotebookDoc, executed: NotebookDoc) -> ComparisonResult:
+def compare_notebooks(
+    original: NotebookDoc,
+    executed: NotebookDoc,
+    rtol: float = 1e-5,
+    atol: float = 1e-8,
+) -> ComparisonResult:
     """Compare outputs of original and executed notebooks cell-by-cell."""
     executed_cells = executed.cells
     by_id: dict[str, deque[int]] = defaultdict(deque)
@@ -155,6 +206,8 @@ def compare_notebooks(original: NotebookDoc, executed: NotebookDoc) -> Compariso
         outputs_match, diff_summary = _compare_cell_outputs(
             orig_cell.outputs,
             exec_cell.outputs,
+            rtol=rtol,
+            atol=atol,
         )
 
         if outputs_match:

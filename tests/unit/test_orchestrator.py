@@ -12,12 +12,14 @@ from nb_repro.adapters.secondary.env_adapter import LocalEnvironmentAdapter
 from nb_repro.adapters.secondary.kernel_adapter import JupyterKernelAdapter
 from nb_repro.application.orchestrator import ReproducibilityOrchestrator
 from nb_repro.domain.models import (
+    BatchReport,
     CellOutput,
     CodeCell,
     DocumentReport,
     ExecutionStatus,
     KernelExecutionError,
     NotebookDoc,
+    NotebookReadError,
     RuntimeConfig,
     SkipReason,
 )
@@ -26,15 +28,32 @@ from nb_repro.domain.models import (
 class FakeFileSystemPort:
     """In-memory fake implementing FileSystemPort."""
 
-    def __init__(self, doc: NotebookDoc, dir_sha256: str = "dir_hash_v1") -> None:
+    def __init__(
+        self,
+        doc: NotebookDoc,
+        dir_sha256: str = "dir_hash_v1",
+        docs_by_path: dict[str, NotebookDoc | Exception] | None = None,
+    ) -> None:
         self.doc = doc
+        self.docs_by_path = docs_by_path or {}
         self.dir_sha256 = dir_sha256
         self.workdir_size_bytes = 128
         self.created_copies: list[str] = []
         self.active_temp_dirs: set[str] = set()
         self.cleaned_dirs: list[str] = []
         self.written_reports: list[tuple[DocumentReport, str, str]] = []
+        self.written_batch_reports: list[tuple[BatchReport, str, str]] = []
         self._copy_seq = 0
+
+    def is_directory(self, path: str) -> bool:
+        return bool(self.docs_by_path) and path not in self.docs_by_path
+
+    def discover_notebooks(
+        self,
+        directory: str,
+        exclude_dir: str | None = None,
+    ) -> tuple[str, ...]:
+        return tuple(sorted(self.docs_by_path.keys()))
 
     def compute_file_sha256(self, path: str) -> str:
         return self.doc.sha256 or "file_hash"
@@ -58,6 +77,11 @@ class FakeFileSystemPort:
         return copy_path
 
     def read_notebook(self, path: str) -> NotebookDoc:
+        if path in self.docs_by_path:
+            entry = self.docs_by_path[path]
+            if isinstance(entry, Exception):
+                raise entry
+            return entry
         return self.doc
 
     def write_notebook(self, notebook: NotebookDoc, path: str) -> None:
@@ -70,6 +94,15 @@ class FakeFileSystemPort:
         filename: str = "report.json",
     ) -> str:
         self.written_reports.append((report, output_dir, filename))
+        return f"{output_dir}/{filename}"
+
+    def write_batch_report(
+        self,
+        report: BatchReport,
+        output_dir: str,
+        filename: str = "batch_report.json",
+    ) -> str:
+        self.written_batch_reports.append((report, output_dir, filename))
         return f"{output_dir}/{filename}"
 
     def cleanup_temp_dir(self, path: str, delete_retries: int = 3) -> bool:
@@ -85,27 +118,38 @@ class FakeEnvironmentPort:
         self,
         host_version: tuple[int, int, int] = (3, 12, 4),
         fs_port: FakeFileSystemPort | None = None,
+        candidates: tuple[tuple[str, tuple[int, int, int]], ...] | None = None,
     ) -> None:
         self.host_version = host_version
         self.fs_port = fs_port
+        self.candidates = candidates or (("/usr/bin/python3.12", host_version),)
         self.created_venvs: list[str] = []
+        self.selected_executables: list[str | None] = []
         self.built_envs: list[tuple[str, str]] = []
 
     def get_host_python_version(self) -> tuple[int, int, int]:
         return self.host_version
 
+    def discover_python_candidates(
+        self,
+        target_version: tuple[int, int, int] | None = None,
+    ) -> tuple[tuple[str, tuple[int, int, int]], ...]:
+        return self.candidates
+
     def discover_python_interpreters(
         self,
         target_version: tuple[int, int, int] | None = None,
     ) -> tuple[str, ...]:
-        return ("/usr/bin/python3.12",)
+        return tuple(exe for exe, _ver in self.candidates)
 
     def create_isolated_venv(
         self,
         venv_dir: str,
         python_executable: str | None = None,
+        network_timeout: float = 15.0,
     ) -> str:
         self.created_venvs.append(venv_dir)
+        self.selected_executables.append(python_executable)
         if self.fs_port is not None:
             self.fs_port.active_temp_dirs.add(venv_dir)
         return f"{venv_dir}/bin/python"
@@ -116,6 +160,7 @@ class FakeEnvironmentPort:
             "PATH": f"{venv_dir}/bin:/usr/bin",
             "VIRTUAL_ENV": venv_dir,
             "PIP_REQUIRE_VIRTUALENV": "1",
+            "PYTHONNOUSERSITE": "1",
             "HOME": workdir,
             "TEMP": workdir,
         }
@@ -366,6 +411,72 @@ class TestOrchestratorStateMachine:
         assert report.initial_sha256 == "before_hash"
         assert report.final_sha256 == "after_tampered_hash"
 
+    def test_batch_continues_after_corrupt_or_failing_document_and_records_config(self) -> None:
+        valid_doc = _sample_valid_doc()
+        fs = FakeFileSystemPort(
+            valid_doc,
+            docs_by_path={
+                "/repo/01_corrupt.ipynb": NotebookReadError("bad json"),
+                "/repo/02_valid.ipynb": valid_doc,
+            },
+        )
+        env = FakeEnvironmentPort(fs_port=fs)
+        kernel = FakeKernelPort()
+        cfg = RuntimeConfig(max_retries=2, cell_timeout=45.0)
+        orchestrator = ReproducibilityOrchestrator(fs_port=fs, env_port=env, kernel_port=kernel)
+
+        batch = orchestrator.verify_target(
+            target_path="/repo",
+            config=cfg,
+            safety_confirmed=True,
+            output_dir="/out",
+        )
+
+        assert batch.total_documents == 2
+        assert batch.skipped_documents == 1
+        assert batch.matched_documents == 1
+        assert batch.exact_match is False
+        assert batch.effective_config == cfg
+        assert batch.document_reports[0].skip_reason is SkipReason.CORRUPT_NOTEBOOK
+        assert batch.document_reports[1].final_status is ExecutionStatus.MATCHED
+        assert batch.document_reports[1].effective_config == cfg
+        assert len(fs.written_reports) == 2
+        assert len(fs.written_batch_reports) == 1
+
+    def test_orchestrator_selects_non_host_local_interpreter_when_needed(self) -> None:
+        doc_313 = NotebookDoc(
+            path="/repo/py313.ipynb",
+            cells=(
+                CodeCell(
+                    id="c1",
+                    index=0,
+                    source="print(1)",
+                    outputs=(CellOutput(output_type="stream", name="stdout", text="1\n"),),
+                ),
+            ),
+            metadata={"language_info": {"name": "python", "version": "3.13.0"}},
+        )
+        fs = FakeFileSystemPort(doc_313)
+        env = FakeEnvironmentPort(
+            host_version=(3, 12, 0),
+            fs_port=fs,
+            candidates=(
+                ("/usr/bin/python3.12", (3, 12, 0)),
+                ("/usr/bin/python3.13", (3, 13, 1)),
+            ),
+        )
+        kernel = FakeKernelPort()
+        orchestrator = ReproducibilityOrchestrator(fs_port=fs, env_port=env, kernel_port=kernel)
+
+        report = orchestrator.verify_notebook(
+            notebook_path="/repo/py313.ipynb",
+            config=RuntimeConfig(),
+            safety_confirmed=True,
+        )
+
+        assert report.final_status is ExecutionStatus.MATCHED
+        assert env.selected_executables == ["/usr/bin/python3.13"]
+
 
 class TestEnvAndKernelConsolidation:
     """Verify clean env whitelist and iopub consolidation/truncation rules."""
@@ -385,6 +496,7 @@ class TestEnvAndKernelConsolidation:
         if os.name == "nt":
             assert "SYSTEMROOT" in clean
             assert clean["USERPROFILE"] == workdir
+        assert clean["PYTHONNOUSERSITE"] == "1"
 
     def test_kernel_adapter_consolidates_iopub_and_truncates_outputs(self) -> None:
         class _FakeClient:
@@ -482,3 +594,99 @@ class TestEnvAndKernelConsolidation:
         text_val = truncated_cell.outputs[0].text or ""
         assert len(text_val.encode("utf-8")) <= 50
         assert "truncated" in text_val
+
+    def test_kernel_adapter_requires_both_iopub_idle_and_shell_execute_reply(self) -> None:
+        from queue import Empty
+
+        class _SyncChannelClient:
+            def __init__(self, iopub_msgs: list[dict[str, Any]], shell_msgs: list[dict[str, Any]]) -> None:
+                self._iopub = list(iopub_msgs)
+                self._shell = list(shell_msgs)
+
+            def execute(self, source: str, allow_stdin: bool = True) -> str:
+                assert allow_stdin is False
+                return "req-cur"
+
+            def get_iopub_msg(self, timeout: float = 0.5) -> dict[str, Any]:
+                if not self._iopub:
+                    raise Empty()
+                return self._iopub.pop(0)
+
+            def get_shell_msg(self, timeout: float = 0.5) -> dict[str, Any]:
+                if not self._shell:
+                    raise Empty()
+                return self._shell.pop(0)
+
+            def stop_channels(self) -> None:
+                pass
+
+        class _FakeManager:
+            def is_alive(self) -> bool:
+                return True
+
+            def shutdown_kernel(self, now: bool = True) -> None:
+                pass
+
+            def cleanup_resources(self) -> None:
+                pass
+
+        # Case 1: stale messages ignored, idle arrives before execute_reply
+        adapter = JupyterKernelAdapter()
+        adapter._km = _FakeManager()
+        adapter._kc = _SyncChannelClient(
+            iopub_msgs=[
+                {
+                    "parent_header": {"msg_id": "req-old"},
+                    "msg_type": "stream",
+                    "content": {"name": "stdout", "text": "stale\n"},
+                },
+                {
+                    "parent_header": {"msg_id": "req-cur"},
+                    "msg_type": "stream",
+                    "content": {"name": "stdout", "text": "fresh\n"},
+                },
+                {
+                    "parent_header": {"msg_id": "req-cur"},
+                    "msg_type": "status",
+                    "content": {"execution_state": "idle"},
+                },
+            ],
+            shell_msgs=[
+                {
+                    "parent_header": {"msg_id": "req-old"},
+                    "msg_type": "execute_reply",
+                    "content": {"status": "ok", "execution_count": 99},
+                },
+                {
+                    "parent_header": {"msg_id": "req-cur"},
+                    "msg_type": "execute_reply",
+                    "content": {"status": "ok", "execution_count": 4},
+                },
+            ],
+        )
+        cell = adapter.execute_cell(
+            CodeCell(id="c1", index=0, source="print('fresh')"),
+            cell_timeout=2.0,
+            max_output_bytes=4096,
+        )
+        assert cell.execution_count == 4
+        assert cell.outputs == (CellOutput(output_type="stream", name="stdout", text="fresh\n"),)
+
+        # Case 2: idle arrives without execute_reply -> must time out rather than completing early
+        adapter._km = _FakeManager()
+        adapter._kc = _SyncChannelClient(
+            iopub_msgs=[
+                {
+                    "parent_header": {"msg_id": "req-cur"},
+                    "msg_type": "status",
+                    "content": {"execution_state": "idle"},
+                },
+            ],
+            shell_msgs=[],
+        )
+        with pytest.raises(TimeoutError):
+            adapter.execute_cell(
+                CodeCell(id="c2", index=1, source="1"),
+                cell_timeout=0.15,
+                max_output_bytes=4096,
+            )

@@ -21,6 +21,7 @@ from nbformat.reader import NotJSONError
 from nbformat.validator import NotebookValidationError, ValidationError
 
 from nb_repro.domain.models import (
+    BatchReport,
     CellOutput,
     CodeCell,
     DocumentReport,
@@ -44,7 +45,7 @@ def _to_json_compatible(value: Any) -> Any:
         return value.value
     if isinstance(value, Mapping):
         return {str(k): _to_json_compatible(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, (list, tuple, frozenset, set)):
         return [_to_json_compatible(item) for item in value]
     return value
 
@@ -72,8 +73,14 @@ def _map_output(raw_output: Mapping[str, Any]) -> CellOutput:
     raw_data = raw_output.get("data")
     data: dict[str, Any] = _to_plain_python(raw_data) if isinstance(raw_data, Mapping) else {}
 
+    raw_meta = raw_output.get("metadata")
+    metadata: dict[str, Any] = _to_plain_python(raw_meta) if isinstance(raw_meta, Mapping) else {}
+
     raw_tb = raw_output.get("traceback")
     traceback = tuple(str(line) for line in raw_tb) if isinstance(raw_tb, (list, tuple)) else ()
+
+    raw_exec_count = raw_output.get("execution_count")
+    execution_count = int(raw_exec_count) if isinstance(raw_exec_count, int) else None
 
     return CellOutput(
         output_type=str(raw_output.get("output_type", "unknown")),
@@ -83,6 +90,8 @@ def _map_output(raw_output: Mapping[str, Any]) -> CellOutput:
         ename=raw_output.get("ename"),
         evalue=raw_output.get("evalue"),
         traceback=traceback,
+        metadata=metadata,
+        execution_count=execution_count,
     )
 
 
@@ -93,9 +102,9 @@ def _output_to_dict(output: CellOutput) -> dict[str, Any]:
         payload["text"] = output.text or ""
     elif output.output_type in ("execute_result", "display_data"):
         payload["data"] = _to_plain_python(output.data)
-        payload["metadata"] = {}
+        payload["metadata"] = _to_plain_python(output.metadata)
         if output.output_type == "execute_result":
-            payload["execution_count"] = None
+            payload["execution_count"] = output.execution_count
     elif output.output_type == "error":
         payload["ename"] = output.ename or ""
         payload["evalue"] = output.evalue or ""
@@ -107,6 +116,8 @@ def _output_to_dict(output: CellOutput) -> dict[str, Any]:
             payload["text"] = output.text
         if output.data:
             payload["data"] = _to_plain_python(output.data)
+        if output.metadata:
+            payload["metadata"] = _to_plain_python(output.metadata)
     return payload
 
 
@@ -124,6 +135,83 @@ def _handle_remove_readonly(func: Any, path: str, exc: BaseException) -> None:
 
 class FsAdapter:
     """Secondary adapter for filesystem manifests, isolated copies, nbformat I/O, and cleanup."""
+
+    def is_directory(self, path: str) -> bool:
+        """Return True if path exists and is a directory."""
+        return Path(path).is_dir()
+
+    def has_local_module(self, directory: str, module_name: str) -> bool:
+        """Return True if module_name maps to a .py file or package inside directory or directory/src."""
+        root = Path(directory)
+        if not root.is_dir():
+            return False
+        parts = [p for p in module_name.strip().split(".") if p]
+        if not parts:
+            return False
+
+        top = parts[0]
+        for base in (root, root / "src"):
+            if not base.is_dir():
+                continue
+            if (base / f"{top}.py").is_file() or (base / top / "__init__.py").is_file():
+                return True
+            if (base / top).is_dir() and any((base / top).rglob("*.py")):
+                return True
+            if len(parts) > 1:
+                sub_file = base.joinpath(*parts[:-1], f"{parts[-1]}.py")
+                sub_pkg = base.joinpath(*parts, "__init__.py")
+                if sub_file.is_file() or sub_pkg.is_file():
+                    return True
+        return False
+
+    def discover_notebooks(
+        self,
+        directory: str,
+        exclude_dir: str | None = None,
+    ) -> tuple[str, ...]:
+        """Recursively discover .ipynb files sorted by relative path, excluding output/VCS dirs."""
+        root = Path(directory)
+        if not root.exists():
+            raise FileNotFoundError(f"Directory not found: {directory}")
+        if not root.is_dir():
+            raise NotADirectoryError(f"Path is not a directory: {directory}")
+
+        resolved_exclude = Path(exclude_dir).resolve() if exclude_dir is not None else None
+        discovered: list[tuple[str, str]] = []
+
+        for current_root, dir_names, file_names in os.walk(root, followlinks=False):
+            current_path = Path(current_root)
+            filtered_dirs: list[str] = []
+            for d in sorted(dir_names):
+                if d in EXCLUDED_DIRS:
+                    continue
+                candidate_dir = current_path / d
+                if candidate_dir.is_symlink():
+                    continue
+                if resolved_exclude is not None:
+                    resolved_candidate = candidate_dir.resolve()
+                    if (
+                        resolved_candidate == resolved_exclude
+                        or resolved_exclude in resolved_candidate.parents
+                    ):
+                        continue
+                filtered_dirs.append(d)
+            dir_names[:] = filtered_dirs
+
+            for file_name in sorted(file_names):
+                if not file_name.lower().endswith(".ipynb"):
+                    continue
+                file_path = current_path / file_name
+                if file_path.is_file() and not file_path.is_symlink():
+                    if resolved_exclude is not None:
+                        resolved_file = file_path.resolve()
+                        if resolved_exclude in resolved_file.parents:
+                            continue
+                    rel_posix = file_path.relative_to(root).as_posix()
+                    discovered.append((rel_posix, str(file_path)))
+
+        discovered.sort(key=lambda item: item[0])
+        return tuple(item[1] for item in discovered)
 
     def compute_file_sha256(self, path: str) -> str:
         """Compute SHA-256 hex digest of a single file using chunked reads."""
@@ -219,7 +307,7 @@ class FsAdapter:
         return str(dst)
 
     def read_notebook(self, path: str) -> NotebookDoc:
-        """Read an .ipynb file via nbformat and convert it into domain NotebookDoc."""
+        """Read an .ipynb file via nbformat and convert it into domain NotebookDoc losslessly."""
         file_path = Path(path)
         if not file_path.is_file():
             raise FileNotFoundError(f"Notebook file not found: {path}")
@@ -246,26 +334,42 @@ class FsAdapter:
             raise NotebookReadError(f"Corrupt or invalid notebook {path}: {exc}") from exc
 
         plain_nb = _to_plain_python(nb)
+        all_cells: list[CodeCell] = []
         code_cells: list[CodeCell] = []
+
         for idx, cell in enumerate(plain_nb.get("cells", [])):
             if not isinstance(cell, Mapping):
                 raise NotebookReadError(f"Invalid cell entry at index {idx} in {path}")
-            if cell.get("cell_type") != "code":
-                continue
-            outputs = tuple(_map_output(out) for out in cell.get("outputs", []))
+            cell_type = str(cell.get("cell_type", ""))
+            if cell_type not in ("code", "markdown", "raw"):
+                raise NotebookReadError(f"Unsupported cell_type {cell_type!r} at index {idx} in {path}")
+
             raw_source = cell.get("source", "")
             source = "".join(raw_source) if isinstance(raw_source, list) else str(raw_source)
             raw_id = cell.get("id")
             cell_id = str(raw_id) if raw_id is not None else None
-            code_cells.append(
-                CodeCell(
-                    id=cell_id,
-                    index=idx,
-                    source=source,
-                    execution_count=cell.get("execution_count"),
-                    outputs=outputs,
-                )
+            raw_cell_meta = cell.get("metadata")
+            cell_metadata = raw_cell_meta if isinstance(raw_cell_meta, dict) else {}
+
+            if cell_type == "code":
+                outputs = tuple(_map_output(out) for out in cell.get("outputs", []))
+                exec_count = cell.get("execution_count")
+            else:
+                outputs = ()
+                exec_count = None
+
+            domain_cell = CodeCell(
+                id=cell_id,
+                index=idx,
+                source=source,
+                execution_count=exec_count,
+                outputs=outputs,
+                cell_type=cell_type,
+                metadata=cell_metadata,
             )
+            all_cells.append(domain_cell)
+            if cell_type == "code":
+                code_cells.append(domain_cell)
 
         raw_metadata = plain_nb.get("metadata", {})
         metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
@@ -273,6 +377,7 @@ class FsAdapter:
         return NotebookDoc(
             path=str(file_path),
             cells=tuple(code_cells),
+            all_cells=tuple(all_cells),
             metadata=metadata,
             nbformat=int(plain_nb.get("nbformat", 4)),
             nbformat_minor=int(plain_nb.get("nbformat_minor", 5)),
@@ -280,19 +385,21 @@ class FsAdapter:
         )
 
     def write_notebook(self, notebook: NotebookDoc, path: str) -> None:
-        """Convert domain NotebookDoc to nbformat structure and write an .ipynb file."""
+        """Convert domain NotebookDoc to nbformat structure preserving all cell types and metadata."""
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
 
+        source_cells = notebook.all_cells if notebook.all_cells else notebook.cells
         cells_payload: list[dict[str, Any]] = []
-        for cell in notebook.cells:
+        for cell in source_cells:
             cell_dict: dict[str, Any] = {
-                "cell_type": "code",
-                "metadata": {},
-                "execution_count": cell.execution_count,
+                "cell_type": cell.cell_type,
+                "metadata": _to_plain_python(cell.metadata),
                 "source": cell.source,
-                "outputs": [_output_to_dict(out) for out in cell.outputs],
             }
+            if cell.cell_type == "code":
+                cell_dict["execution_count"] = cell.execution_count
+                cell_dict["outputs"] = [_output_to_dict(out) for out in cell.outputs]
             if cell.id is not None:
                 cell_dict["id"] = cell.id
             cells_payload.append(cell_dict)
@@ -304,6 +411,7 @@ class FsAdapter:
             "nbformat_minor": notebook.nbformat_minor,
         }
         nb_node = nbformat.from_dict(nb_dict)
+        nbformat.validate(nb_node)
         nbformat.write(nb_node, target)
 
     def write_report(
@@ -313,6 +421,20 @@ class FsAdapter:
         filename: str = "report.json",
     ) -> str:
         """Write a DocumentReport as formatted UTF-8 JSON inside output_dir."""
+        out_dir = Path(output_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        dest_path = out_dir / filename
+        payload = _to_json_compatible(report)
+        dest_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        return str(dest_path)
+
+    def write_batch_report(
+        self,
+        report: BatchReport,
+        output_dir: str,
+        filename: str = "batch_report.json",
+    ) -> str:
+        """Write a BatchReport as formatted UTF-8 JSON inside output_dir."""
         out_dir = Path(output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
         dest_path = out_dir / filename

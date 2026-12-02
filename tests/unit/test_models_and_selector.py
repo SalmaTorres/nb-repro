@@ -8,18 +8,36 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
-from nb_repro.domain import comparator, interpreter_selector, models, ports
+from nb_repro.domain import (
+    comparator,
+    dependency_manager,
+    exception_classifier,
+    interpreter_selector,
+    models,
+    ports,
+)
 from nb_repro.domain.comparator import compare_notebooks
-from nb_repro.domain.interpreter_selector import validate_notebook
+from nb_repro.domain.interpreter_selector import (
+    select_compatible_interpreter,
+    validate_notebook,
+)
 from nb_repro.domain.models import (
+    BatchReport,
+    Celda,
     CellOutput,
     CellResult,
     CodeCell,
     CycleRecord,
     DocumentReport,
     ExecutionStatus,
+    Inconsistencia,
+    Inconsistency,
+    InconsistencyCategory,
     MatchMethod,
+    Notebook,
     NotebookDoc,
+    Reporte,
+    ResolutionStatus,
     RuntimeConfig,
     SkipReason,
 )
@@ -46,7 +64,14 @@ class TestDomainPurityAndModels:
             "shutil",
             "io",
         }
-        for module in (models, ports, interpreter_selector, comparator):
+        for module in (
+            models,
+            ports,
+            interpreter_selector,
+            comparator,
+            exception_classifier,
+            dependency_manager,
+        ):
             tree = ast.parse(inspect.getsource(module))
             imported: set[str] = set()
             for node in ast.walk(tree):
@@ -100,20 +125,112 @@ class TestDomainPurityAndModels:
     def test_runtime_config_defaults_and_validation(self) -> None:
         cfg = RuntimeConfig()
         assert cfg.cell_timeout == 60.0
-        assert cfg.doc_timeout == 600.0
-        assert cfg.max_retries == 1
-        assert cfg.network_timeout == 30.0
-        assert cfg.max_workdir_bytes == 100 * 1024 * 1024
+        assert cfg.doc_timeout == 300.0
+        assert cfg.document_timeout == 300.0
+        assert cfg.max_retries == 5
+        assert cfg.network_timeout == 15.0
+        assert cfg.max_workdir_bytes == 500 * 1024 * 1024
+        assert cfg.max_workspace_mb == 500.0
         assert cfg.max_output_bytes == 10 * 1024 * 1024
         assert cfg.delete_retries == 3
-        assert cfg.num_tol == 1e-6
+        assert cfg.rtol == 1e-5
+        assert cfg.atol == 1e-8
 
         with pytest.raises(ValueError):
             RuntimeConfig(cell_timeout=0)
         with pytest.raises(ValueError):
             RuntimeConfig(max_retries=-1)
         with pytest.raises(ValueError):
-            RuntimeConfig(num_tol=-0.1)
+            RuntimeConfig(rtol=-0.1)
+        with pytest.raises(ValueError):
+            RuntimeConfig(atol=-1e-9)
+
+    def test_inconsistency_model_and_base_model_serialization(self) -> None:
+        assert Notebook is NotebookDoc
+        assert Celda is CodeCell
+        assert Inconsistencia is Inconsistency
+        assert Reporte is DocumentReport
+
+        inc = Inconsistency(
+            category=InconsistencyCategory.DEPENDENCY,
+            manifestation="ModuleNotFoundError",
+            evidence={"module": "pandas", "nested": ["a", "b"]},
+            resolution_status=ResolutionStatus.DETECTED,
+            cell_id="c1",
+            cell_index=0,
+            cycle_number=1,
+            detail="No module named 'pandas'",
+        )
+        with pytest.raises(TypeError):
+            inc.evidence["module"] = "numpy"  # type: ignore[index]
+
+        inc_roundtrip = Inconsistency.from_dict(inc.to_dict())
+        assert inc_roundtrip == inc
+        assert '"dependency"' in inc.to_json()
+
+        out = CellOutput(
+            output_type="execute_result",
+            data={"text/plain": "42"},
+            metadata={"isolated": True},
+            execution_count=1,
+        )
+        md_cell = CodeCell(
+            id="md-1",
+            index=0,
+            source="# Heading",
+            cell_type="markdown",
+            metadata={"tags": ["intro"]},
+        )
+        code_cell = CodeCell(
+            id="c1",
+            index=1,
+            source="40 + 2",
+            execution_count=1,
+            outputs=(out,),
+            cell_type="code",
+            metadata={"scrolled": False},
+        )
+        doc = NotebookDoc(
+            path="demo.ipynb",
+            cells=(code_cell,),
+            all_cells=(md_cell, code_cell),
+            metadata={"language_info": {"name": "python", "version": "3.12.0"}},
+            sha256="deadbeef",
+        )
+        doc_roundtrip = NotebookDoc.from_dict(doc.to_dict())
+        assert doc_roundtrip == doc
+        assert len(doc_roundtrip.all_cells) == 2
+        assert doc_roundtrip.all_cells[0].cell_type == "markdown"
+
+        cfg = RuntimeConfig()
+        report = DocumentReport(
+            document_path="demo.ipynb",
+            safety_confirmed=True,
+            initial_sha256="aaa",
+            final_sha256="aaa",
+            final_status=ExecutionStatus.FAILED,
+            total_cells=1,
+            failed_cells=1,
+            inconsistencies=(inc,),
+            effective_config=cfg,
+        )
+        report_roundtrip = DocumentReport.from_dict(report.to_dict())
+        assert report_roundtrip == report
+        assert report_roundtrip.effective_config == cfg
+
+        batch = BatchReport(
+            target_path="repo",
+            safety_confirmed=True,
+            total_documents=1,
+            matched_documents=0,
+            mismatched_documents=0,
+            failed_documents=1,
+            skipped_documents=0,
+            document_reports=(report,),
+            effective_config=cfg,
+        )
+        assert batch.exact_match is False
+        assert '"effective_config"' in batch.to_json()
 
     def test_cycle_record_and_document_report_fields(self) -> None:
         cell_res = CellResult(
@@ -277,6 +394,23 @@ class TestInterpreterSelector:
         assert result.is_valid is False
         assert result.skip_reason is SkipReason.SYNTAX_INCOMPATIBLE
 
+    def test_select_compatible_interpreter_picks_discovered_local_interpreter(self) -> None:
+        doc = self._make_doc(
+            source="x = 1\nprint(x)",
+            metadata={"language_info": {"name": "python", "version": "3.13.0"}},
+        )
+        result = select_compatible_interpreter(
+            doc,
+            available_interpreters=[
+                ("/usr/bin/python3.12", (3, 12, 4)),
+                ("/usr/bin/python3.13", (3, 13, 1)),
+            ],
+            host_version=(3, 12, 4),
+        )
+        assert result.is_valid is True
+        assert result.selected_executable == "/usr/bin/python3.13"
+        assert result.selected_python_version == (3, 13, 1)
+
 
 class TestExactComparator:
     """Verify cell pairing (by id or index+source) and exact output comparison."""
@@ -418,3 +552,37 @@ class TestExactComparator:
         assert cmp_result.mismatched_cells == 1
         assert cmp_result.cell_results[0].match_method is MatchMethod.UNMATCHED
         assert cmp_result.unmatched_executed_indices == (0,)
+
+    def test_numeric_tolerance_rtol_atol_in_comparator(self) -> None:
+        original = NotebookDoc(
+            cells=(
+                CodeCell(
+                    id="c1",
+                    index=0,
+                    source="1.0 / 3.0",
+                    outputs=(CellOutput(output_type="execute_result", data={"text/plain": "1.000000"}),),
+                ),
+            )
+        )
+        within_tol = NotebookDoc(
+            cells=(
+                CodeCell(
+                    id="c1",
+                    index=0,
+                    source="1.0 / 3.0",
+                    outputs=(CellOutput(output_type="execute_result", data={"text/plain": "1.000005"}),),
+                ),
+            )
+        )
+        outside_tol = NotebookDoc(
+            cells=(
+                CodeCell(
+                    id="c1",
+                    index=0,
+                    source="1.0 / 3.0",
+                    outputs=(CellOutput(output_type="execute_result", data={"text/plain": "1.001"}),),
+                ),
+            )
+        )
+        assert compare_notebooks(original, within_tol, rtol=1e-5, atol=1e-8).exact_match is True
+        assert compare_notebooks(original, outside_tol, rtol=1e-5, atol=1e-8).exact_match is False

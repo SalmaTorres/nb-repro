@@ -1,7 +1,7 @@
 """Pure domain pre-validation and interpreter compatibility selector.
 
 Validates that a notebook targets Python, has valid language/kernelspec metadata,
-and is grammatically compatible with the host Python interpreter.
+and selects a compatible local Python 3.12+ interpreter before checking grammar.
 """
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import re
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from nb_repro.domain.models import NotebookDoc, SkipReason
@@ -52,7 +53,7 @@ _NON_PYTHON_KERNEL_NAMES = frozenset(
 
 @dataclass(frozen=True, slots=True)
 class ValidationResult:
-    """Outcome of notebook pre-validation."""
+    """Outcome of notebook pre-validation and interpreter selection."""
 
     is_valid: bool
     skip_reason: SkipReason | None = None
@@ -63,6 +64,8 @@ class ValidationResult:
         sys.version_info.minor,
         sys.version_info.micro,
     )
+    selected_executable: str | None = None
+    selected_python_version: tuple[int, int, int] | None = None
 
 
 def _parse_version_tuple(raw: object) -> tuple[int, int, int] | None:
@@ -86,27 +89,27 @@ def _parse_kernelspec_version(name: str) -> tuple[int, int | None] | None:
     return (major, minor)
 
 
-def _check_language_and_kernelspec(
-    doc: NotebookDoc,
-    host_version: tuple[int, int, int],
-) -> tuple[SkipReason | None, str]:
+def _check_language_metadata(doc: NotebookDoc) -> tuple[SkipReason | None, str, tuple[int, int | None] | None]:
     lang_info = doc.language_info
     kernelspec = doc.kernelspec
 
     lang_name = lang_info.get("name")
     ks_language = kernelspec.get("language")
     ks_name = kernelspec.get("name")
+    ks_ver_req: tuple[int, int | None] | None = None
 
     if lang_name is not None:
         if not isinstance(lang_name, str) or not lang_name.strip():
             return (
                 SkipReason.MISSING_LANGUAGE_METADATA,
                 "language_info.name is empty or invalid.",
+                None,
             )
         if lang_name.strip().lower() != "python":
             return (
                 SkipReason.NON_PYTHON_LANGUAGE,
                 f"Unsupported language_info.name: {lang_name!r}.",
+                None,
             )
 
     if ks_language is not None:
@@ -114,11 +117,13 @@ def _check_language_and_kernelspec(
             return (
                 SkipReason.INCOMPATIBLE_KERNELSPEC,
                 "kernelspec.language is empty or invalid.",
+                None,
             )
         if ks_language.strip().lower() != "python":
             return (
                 SkipReason.NON_PYTHON_LANGUAGE,
                 f"Unsupported kernelspec.language: {ks_language!r}.",
+                None,
             )
 
     if ks_name is not None:
@@ -126,6 +131,7 @@ def _check_language_and_kernelspec(
             return (
                 SkipReason.INCOMPATIBLE_KERNELSPEC,
                 "kernelspec.name is empty or invalid.",
+                None,
             )
         ks_name_clean = ks_name.strip()
         ks_lower = ks_name_clean.lower()
@@ -133,33 +139,22 @@ def _check_language_and_kernelspec(
             return (
                 SkipReason.NON_PYTHON_LANGUAGE,
                 f"Non-Python kernelspec.name: {ks_name_clean!r}.",
+                None,
             )
-        ks_ver = _parse_kernelspec_version(ks_name_clean)
-        if ks_ver is not None:
-            ks_major, ks_minor = ks_ver
-            if ks_major != host_version[0]:
-                return (
-                    SkipReason.INCOMPATIBLE_KERNELSPEC,
-                    f"Kernelspec {ks_name_clean!r} major version {ks_major} != host {host_version[0]}.",
-                )
-            if ks_minor is not None and ks_minor > host_version[1]:
-                return (
-                    SkipReason.INCOMPATIBLE_KERNELSPEC,
-                    f"Kernelspec {ks_name_clean!r} targets Python {ks_major}.{ks_minor} > host {host_version[0]}.{host_version[1]}.",
-                )
+        ks_ver_req = _parse_kernelspec_version(ks_name_clean)
 
     if lang_name is None and ks_language is None and ks_name is None:
         return (
             SkipReason.MISSING_LANGUAGE_METADATA,
             "Notebook lacks both language_info and kernelspec metadata.",
+            None,
         )
 
-    return (None, "")
+    return (None, "", ks_ver_req)
 
 
-def _check_python_version_metadata(
+def _extract_version_requirement(
     doc: NotebookDoc,
-    host_version: tuple[int, int, int],
 ) -> tuple[tuple[int, int, int] | None, SkipReason | None, str]:
     lang_info = doc.language_info
     kernelspec = doc.kernelspec
@@ -173,16 +168,6 @@ def _check_python_version_metadata(
                 SkipReason.INVALID_VERSION_METADATA,
                 f"Invalid language_info.version: {raw_version!r}.",
             )
-        major, minor, _ = parsed
-        if major != host_version[0] or minor > host_version[1]:
-            return (
-                parsed,
-                SkipReason.INCOMPATIBLE_PYTHON_VERSION,
-                (
-                    f"Notebook Python version {parsed[0]}.{parsed[1]}.{parsed[2]} "
-                    f"is incompatible with host {host_version[0]}.{host_version[1]}.{host_version[2]}."
-                ),
-            )
         return (parsed, None, "")
 
     if not kernelspec:
@@ -195,12 +180,81 @@ def _check_python_version_metadata(
     return (None, None, "")
 
 
+def _is_candidate_compatible(
+    candidate_ver: tuple[int, int, int],
+    detected_ver: tuple[int, int, int] | None,
+    ks_ver_req: tuple[int, int | None] | None,
+) -> tuple[bool, SkipReason | None, str]:
+    if ks_ver_req is not None:
+        ks_major, ks_minor = ks_ver_req
+        if ks_major != candidate_ver[0]:
+            return (
+                False,
+                SkipReason.INCOMPATIBLE_KERNELSPEC,
+                f"Kernelspec major version {ks_major} != interpreter {candidate_ver[0]}.",
+            )
+        if ks_minor is not None and ks_minor > candidate_ver[1]:
+            return (
+                False,
+                SkipReason.INCOMPATIBLE_KERNELSPEC,
+                (
+                    f"Kernelspec targets Python {ks_major}.{ks_minor} > "
+                    f"interpreter {candidate_ver[0]}.{candidate_ver[1]}."
+                ),
+            )
+
+    if detected_ver is not None:
+        major, minor, _ = detected_ver
+        if major != candidate_ver[0] or minor > candidate_ver[1]:
+            return (
+                False,
+                SkipReason.INCOMPATIBLE_PYTHON_VERSION,
+                (
+                    f"Notebook Python version {detected_ver[0]}.{detected_ver[1]}.{detected_ver[2]} "
+                    f"is incompatible with interpreter "
+                    f"{candidate_ver[0]}.{candidate_ver[1]}.{candidate_ver[2]}."
+                ),
+            )
+
+    return (True, None, "")
+
+
+def _select_best_candidate(
+    candidates: Sequence[tuple[str | None, tuple[int, int, int]]],
+    detected_ver: tuple[int, int, int] | None,
+    ks_ver_req: tuple[int, int | None] | None,
+) -> tuple[tuple[str | None, tuple[int, int, int]] | None, SkipReason | None, str]:
+    compatible: list[tuple[int, tuple[int, int, int], str | None]] = []
+    last_reason: SkipReason | None = None
+    last_detail = ""
+
+    for exe, ver in candidates:
+        ok, reason, detail = _is_candidate_compatible(ver, detected_ver, ks_ver_req)
+        if ok:
+            if detected_ver is not None:
+                rank = 0 if ver[1] == detected_ver[1] else 1
+            else:
+                rank = 0
+            compatible.append((rank, ver, exe))
+        else:
+            last_reason = reason
+            last_detail = detail
+
+    if not compatible:
+        return (None, last_reason, last_detail)
+
+    compatible.sort(key=lambda item: (item[0], item[1]))
+    best_rank, best_ver, best_exe = compatible[0]
+    _ = best_rank
+    return ((best_exe, best_ver), None, "")
+
+
 def _check_grammar_compatibility(
     doc: NotebookDoc,
-    host_version: tuple[int, int, int],
+    target_version: tuple[int, int, int],
 ) -> tuple[SkipReason | None, str]:
     runtime_py = (sys.version_info.major, sys.version_info.minor)
-    target_py = (host_version[0], host_version[1])
+    target_py = (target_version[0], target_version[1])
 
     for cell in doc.cells:
         if not cell.source.strip():
@@ -208,8 +262,12 @@ def _check_grammar_compatibility(
         try:
             if (3, 4) <= target_py <= runtime_py:
                 ast.parse(cell.source, mode="exec", feature_version=target_py)
-            else:
+            elif target_py <= runtime_py:
                 ast.parse(cell.source, mode="exec")
+            else:
+                # Target interpreter is newer than the current host AST parser:
+                # skip strict host-parser rejection if a newer local interpreter was discovered.
+                return (None, "")
         except SyntaxError as exc:
             return (
                 SkipReason.SYNTAX_INCOMPATIBLE,
@@ -218,18 +276,19 @@ def _check_grammar_compatibility(
     return (None, "")
 
 
-def validate_notebook(
+def select_compatible_interpreter(
     doc: NotebookDoc,
+    available_interpreters: Sequence[tuple[str, tuple[int, int, int]]] = (),
     host_version: tuple[int, int, int] | None = None,
 ) -> ValidationResult:
-    """Validate notebook language, version/kernelspec metadata, and Python grammar."""
+    """Validate notebook metadata/grammar and choose the best compatible local interpreter."""
     effective_host = (
         host_version
         if host_version is not None
         else (sys.version_info.major, sys.version_info.minor, sys.version_info.micro)
     )
 
-    reason, detail = _check_language_and_kernelspec(doc, effective_host)
+    reason, detail, ks_ver_req = _check_language_metadata(doc)
     if reason is not None:
         return ValidationResult(
             is_valid=False,
@@ -238,7 +297,7 @@ def validate_notebook(
             host_python_version=effective_host,
         )
 
-    detected_ver, ver_reason, ver_detail = _check_python_version_metadata(doc, effective_host)
+    detected_ver, ver_reason, ver_detail = _extract_version_requirement(doc)
     if ver_reason is not None:
         return ValidationResult(
             is_valid=False,
@@ -248,7 +307,28 @@ def validate_notebook(
             host_python_version=effective_host,
         )
 
-    grammar_reason, grammar_detail = _check_grammar_compatibility(doc, effective_host)
+    candidates: list[tuple[str | None, tuple[int, int, int]]] = [
+        (exe, ver) for exe, ver in available_interpreters
+    ]
+    if not candidates:
+        candidates = [(None, effective_host)]
+
+    chosen, sel_reason, sel_detail = _select_best_candidate(
+        candidates=candidates,
+        detected_ver=detected_ver,
+        ks_ver_req=ks_ver_req,
+    )
+    if chosen is None:
+        return ValidationResult(
+            is_valid=False,
+            skip_reason=sel_reason,
+            detail=sel_detail,
+            detected_python_version=detected_ver,
+            host_python_version=effective_host,
+        )
+
+    selected_exe, selected_ver = chosen
+    grammar_reason, grammar_detail = _check_grammar_compatibility(doc, selected_ver)
     if grammar_reason is not None:
         return ValidationResult(
             is_valid=False,
@@ -256,12 +336,31 @@ def validate_notebook(
             detail=grammar_detail,
             detected_python_version=detected_ver,
             host_python_version=effective_host,
+            selected_executable=selected_exe,
+            selected_python_version=selected_ver,
         )
 
     return ValidationResult(
         is_valid=True,
         skip_reason=None,
-        detail="Notebook is valid and compatible with host Python interpreter.",
+        detail=(
+            f"Notebook is valid and compatible with Python "
+            f"{selected_ver[0]}.{selected_ver[1]}.{selected_ver[2]}."
+        ),
         detected_python_version=detected_ver,
         host_python_version=effective_host,
+        selected_executable=selected_exe,
+        selected_python_version=selected_ver,
+    )
+
+
+def validate_notebook(
+    doc: NotebookDoc,
+    host_version: tuple[int, int, int] | None = None,
+) -> ValidationResult:
+    """Validate notebook language, version/kernelspec metadata, and Python grammar against host."""
+    return select_compatible_interpreter(
+        doc=doc,
+        available_interpreters=(),
+        host_version=host_version,
     )

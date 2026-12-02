@@ -1,0 +1,447 @@
+"""Integration tests for Increment 2 dependency resolution, local PyPI registry, and pip isolation."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import sys
+import threading
+import zipfile
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import nbformat
+import pytest
+
+from nb_repro.adapters.secondary.env_adapter import LocalEnvironmentAdapter
+from nb_repro.adapters.secondary.fs_adapter import FsAdapter
+from nb_repro.adapters.secondary.kernel_adapter import JupyterKernelAdapter
+from nb_repro.adapters.secondary.pypi_adapter import PyPIRegistryAdapter
+from nb_repro.application.orchestrator import ReproducibilityOrchestrator
+from nb_repro.domain.models import (
+    ExecutionStatus,
+    RegistryLookupError,
+    ResolutionStatus,
+    RuntimeConfig,
+)
+
+
+def _b64_sha256(data: bytes) -> str:
+    digest = hashlib.sha256(data).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
+def _build_pure_python_wheel(
+    dest_dir: Path,
+    *,
+    dist_name: str,
+    version: str,
+    module_files: dict[str, str],
+    requires_dist: tuple[str, ...] = (),
+    requires_python: str = ">=3.8",
+) -> tuple[Path, str]:
+    """Build a valid PEP 427 pure-Python .whl file and return (path, hex_sha256)."""
+    norm_dist = dist_name.replace("-", "_")
+    filename = f"{norm_dist}-{version}-py3-none-any.whl"
+    wheel_path = dest_dir / filename
+    dist_info = f"{norm_dist}-{version}.dist-info"
+
+    metadata_lines = [
+        "Metadata-Version: 2.1",
+        f"Name: {dist_name}",
+        f"Version: {version}",
+        f"Requires-Python: {requires_python}",
+    ]
+    for req in requires_dist:
+        metadata_lines.append(f"Requires-Dist: {req}")
+    metadata_bytes = ("\n".join(metadata_lines) + "\n").encode("utf-8")
+
+    wheel_bytes = (
+        "Wheel-Version: 1.0\n"
+        "Generator: nb-repro-test\n"
+        "Root-Is-Purelib: true\n"
+        "Tag: py3-none-any\n"
+    ).encode("utf-8")
+
+    top_levels = sorted({rel.split("/")[0].removesuffix(".py") for rel in module_files})
+    top_level_bytes = ("\n".join(top_levels) + "\n").encode("utf-8")
+
+    entries: list[tuple[str, bytes]] = [
+        (rel, code.encode("utf-8")) for rel, code in module_files.items()
+    ]
+    entries.extend(
+        [
+            (f"{dist_info}/METADATA", metadata_bytes),
+            (f"{dist_info}/WHEEL", wheel_bytes),
+            (f"{dist_info}/top_level.txt", top_level_bytes),
+        ]
+    )
+
+    record_lines = [f"{rel},sha256={_b64_sha256(content)},{len(content)}" for rel, content in entries]
+    record_lines.append(f"{dist_info}/RECORD,,")
+    record_bytes = ("\n".join(record_lines) + "\n").encode("utf-8")
+
+    with zipfile.ZipFile(wheel_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for rel, content in entries:
+            zf.writestr(rel, content)
+        zf.writestr(f"{dist_info}/RECORD", record_bytes)
+
+    hex_sha = hashlib.sha256(wheel_path.read_bytes()).hexdigest()
+    return wheel_path, hex_sha
+
+
+class _MockPyPIHandler(SimpleHTTPRequestHandler):
+    metadata_map: dict[str, dict] = {}
+    packages_dir: Path = Path(".")
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+        pass
+
+    def do_GET(self) -> None:  # noqa: N802
+        if self.path == "/pypi/broken-500/json":
+            self.send_response(500)
+            self.end_headers()
+            return
+        if self.path.startswith("/pypi/") and self.path.endswith("/json"):
+            pkg = self.path[len("/pypi/") : -len("/json")]
+            payload = self.metadata_map.get(pkg)
+            if payload is None:
+                self.send_response(404)
+                self.end_headers()
+                return
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path.startswith("/packages/"):
+            fname = self.path[len("/packages/") :]
+            fpath = self.packages_dir / fname
+            if not fpath.is_file():
+                self.send_response(404)
+                self.end_headers()
+                return
+            raw = fpath.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+
+@pytest.fixture
+def local_pypi_server(tmp_path: Path):
+    """Serve local wheels and PyPI JSON API over HTTP on 127.0.0.1."""
+    wheelhouse = tmp_path / "wheelhouse"
+    wheelhouse.mkdir()
+
+    helper_whl, helper_sha = _build_pure_python_wheel(
+        wheelhouse,
+        dist_name="dep-helper",
+        version="1.0.0",
+        module_files={
+            "dep_helper/__init__.py": "def token():\n    return 'transitive-ok'\n",
+        },
+    )
+    pyyaml_whl, pyyaml_sha = _build_pure_python_wheel(
+        wheelhouse,
+        dist_name="PyYAML",
+        version="6.0.2",
+        module_files={
+            "yaml/__init__.py": (
+                "import dep_helper\n"
+                "def safe_load(val):\n"
+                "    return f'{val}:{dep_helper.token()}'\n"
+            ),
+        },
+        requires_dist=("dep-helper>=1.0.0",),
+    )
+    broken_whl, broken_sha = _build_pure_python_wheel(
+        wheelhouse,
+        dist_name="broken-pkg",
+        version="1.0.0",
+        module_files={"broken_pkg/__init__.py": "VALUE = 1\n"},
+        requires_dist=("nonexistent-transitive-pkg>=99.0",),
+    )
+    incompat_whl, incompat_sha = _build_pure_python_wheel(
+        wheelhouse,
+        dist_name="future-only",
+        version="2.0.0",
+        module_files={"future_only/__init__.py": "X = 1\n"},
+        requires_python=">=3.99",
+    )
+
+    class _BoundHandler(_MockPyPIHandler):
+        pass
+
+    port_holder: dict[str, int] = {}
+
+    def _make_metadata(base_url: str) -> dict[str, dict]:
+        return {
+            "PyYAML": {
+                "info": {"name": "PyYAML", "requires_python": ">=3.8"},
+                "releases": {
+                    "6.0.2": [
+                        {
+                            "filename": pyyaml_whl.name,
+                            "packagetype": "bdist_wheel",
+                            "url": f"{base_url}/packages/{pyyaml_whl.name}",
+                            "digests": {"sha256": pyyaml_sha},
+                            "requires_python": ">=3.8",
+                            "yanked": False,
+                        }
+                    ]
+                },
+            },
+            "broken-pkg": {
+                "info": {"name": "broken-pkg", "requires_python": ">=3.8"},
+                "releases": {
+                    "1.0.0": [
+                        {
+                            "filename": broken_whl.name,
+                            "packagetype": "bdist_wheel",
+                            "url": f"{base_url}/packages/{broken_whl.name}",
+                            "digests": {"sha256": broken_sha},
+                            "requires_python": ">=3.8",
+                            "yanked": False,
+                        }
+                    ]
+                },
+            },
+            "future-only": {
+                "info": {"name": "future-only", "requires_python": ">=3.99"},
+                "releases": {
+                    "2.0.0": [
+                        {
+                            "filename": incompat_whl.name,
+                            "packagetype": "bdist_wheel",
+                            "url": f"{base_url}/packages/{incompat_whl.name}",
+                            "digests": {"sha256": incompat_sha},
+                            "requires_python": ">=3.99",
+                            "yanked": False,
+                        }
+                    ]
+                },
+            },
+        }
+
+    _BoundHandler.packages_dir = wheelhouse
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _BoundHandler)
+    port = server.server_address[1]
+    port_holder["port"] = port
+    base_url = f"http://127.0.0.1:{port}"
+    _BoundHandler.metadata_map = _make_metadata(base_url)
+
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield {
+            "base_url": base_url,
+            "wheelhouse": wheelhouse,
+            "pyyaml_whl": pyyaml_whl,
+            "pyyaml_sha": pyyaml_sha,
+            "helper_whl": helper_whl,
+        }
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+class TestDependencyIntegration:
+    """Real adapter integration tests for PyPI lookup, isolated pip install, and kernel re-run."""
+
+    def test_integration_resolves_divergent_package_and_transitive_dep_in_isolated_venv(
+        self,
+        tmp_path: Path,
+        local_pypi_server: dict,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # Point pip transitive resolution to local wheelhouse without network
+        monkeypatch.setenv("PIP_NO_INDEX", "1")
+        monkeypatch.setenv("PIP_FIND_LINKS", str(local_pypi_server["wheelhouse"]))
+
+        project = tmp_path / "yaml_proj"
+        project.mkdir()
+        out_dir = tmp_path / "out"
+        host_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+        nb = nbformat.v4.new_notebook(
+            cells=[
+                nbformat.v4.new_code_cell(
+                    source="import yaml\nyaml.safe_load('ok')",
+                    id="c1",
+                    execution_count=1,
+                    outputs=[
+                        nbformat.v4.new_output(
+                            "execute_result",
+                            execution_count=1,
+                            data={"text/plain": "'ok:transitive-ok'"},
+                        )
+                    ],
+                )
+            ],
+            metadata={
+                "kernelspec": {"name": "python3", "language": "python", "display_name": "Python 3"},
+                "language_info": {"name": "python", "version": host_ver},
+            },
+        )
+        nb_path = project / "demo_yaml.ipynb"
+        nbformat.write(nb, nb_path)
+
+        fs = FsAdapter()
+        before_sha = fs.compute_directory_sha256(str(project))
+
+        orchestrator = ReproducibilityOrchestrator(
+            fs_port=fs,
+            env_port=LocalEnvironmentAdapter(),
+            kernel_port=JupyterKernelAdapter(),
+            registry_port=PyPIRegistryAdapter(base_url=f"{local_pypi_server['base_url']}/pypi"),
+        )
+        report = orchestrator.verify_notebook(
+            notebook_path=str(nb_path),
+            config=RuntimeConfig(max_retries=2, network_timeout=5.0),
+            safety_confirmed=True,
+            output_dir=str(out_dir),
+        )
+
+        assert report.final_status is ExecutionStatus.MATCHED
+        assert report.exact_match is True
+        assert report.initial_sha256 == before_sha
+        assert report.final_sha256 == before_sha
+        assert len(report.cycles) == 2
+        assert report.cycles[0].status is ExecutionStatus.FAILED
+        assert report.cycles[1].status is ExecutionStatus.MATCHED
+        assert report.installed_dependencies == ("PyYAML==6.0.2",)
+        assert report.inconsistencies[0].resolution_status is ResolutionStatus.RESOLVED
+        assert report.inconsistencies[0].evidence["package_name"] == "PyYAML"
+
+        # Confirm transitive dep was NOT installed into host Python environment
+        with pytest.raises(ModuleNotFoundError):
+            __import__("dep_helper")
+
+    def test_integration_registry_http_404_500_sha256_mismatch_and_record_inspection(
+        self,
+        tmp_path: Path,
+        local_pypi_server: dict,
+    ) -> None:
+        adapter = PyPIRegistryAdapter(base_url=f"{local_pypi_server['base_url']}/pypi")
+
+        # 404 -> empty dict
+        assert adapter.get_package_metadata("does-not-exist", network_timeout=5.0) == {}
+
+        # HTTP 500 -> RegistryLookupError
+        with pytest.raises(RegistryLookupError):
+            adapter.get_package_metadata("broken-500", network_timeout=5.0)
+
+        # Unreachable port -> RegistryLookupError
+        bad_adapter = PyPIRegistryAdapter(base_url="http://127.0.0.1:9/pypi")
+        with pytest.raises(RegistryLookupError):
+            bad_adapter.get_package_metadata("PyYAML", network_timeout=1.0)
+
+        # SHA-256 mismatch -> deletes file and raises RegistryLookupError
+        bad_dest = tmp_path / "tampered.whl"
+        with pytest.raises(RegistryLookupError, match="SHA-256 mismatch"):
+            adapter.download_wheel(
+                f"{local_pypi_server['base_url']}/packages/{local_pypi_server['pyyaml_whl'].name}",
+                str(bad_dest),
+                expected_sha256="0" * 64,
+                network_timeout=5.0,
+            )
+        assert not bad_dest.exists()
+
+        # Valid download + RECORD inspection
+        good_dest = tmp_path / "valid.whl"
+        adapter.download_wheel(
+            f"{local_pypi_server['base_url']}/packages/{local_pypi_server['pyyaml_whl'].name}",
+            str(good_dest),
+            expected_sha256=local_pypi_server["pyyaml_sha"],
+            network_timeout=5.0,
+        )
+        assert adapter.inspect_wheel_modules(str(good_dest)) == frozenset({"yaml"})
+
+    def test_integration_rejects_local_module_non_installable_import_error_and_pip_failure(
+        self,
+        tmp_path: Path,
+        local_pypi_server: dict,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        fs = FsAdapter()
+        host_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+
+        # Verify local module detection across flat, package, and src/ layouts
+        ws = tmp_path / "local_ws"
+        ws.mkdir()
+        (ws / "local_helper.py").write_text("X = 1\n", encoding="utf-8")
+        (ws / "src" / "my_pkg").mkdir(parents=True)
+        (ws / "src" / "my_pkg" / "__init__.py").write_text("", encoding="utf-8")
+        assert fs.has_local_module(str(ws), "local_helper") is True
+        assert fs.has_local_module(str(ws), "my_pkg.sub") is True
+        assert fs.has_local_module(str(ws), "external_only") is False
+
+        # Non-installable ImportError ('cannot import name') must fail in 1 cycle without PyPI/pip
+        proj_imp = tmp_path / "proj_importerror"
+        proj_imp.mkdir()
+        nb_imp = nbformat.v4.new_notebook(
+            cells=[
+                nbformat.v4.new_code_cell(
+                    "from json import nonexistent_symbol_xyz",
+                    id="imp1",
+                    execution_count=1,
+                    outputs=[nbformat.v4.new_output("stream", name="stdout", text="ok")],
+                )
+            ],
+            metadata={"language_info": {"name": "python", "version": host_ver}},
+        )
+        nbformat.write(nb_imp, proj_imp / "imp.ipynb")
+
+        orch = ReproducibilityOrchestrator(
+            fs_port=fs,
+            env_port=LocalEnvironmentAdapter(),
+            kernel_port=JupyterKernelAdapter(),
+            registry_port=PyPIRegistryAdapter(base_url=f"{local_pypi_server['base_url']}/pypi"),
+        )
+        rep_imp = orch.verify_notebook(
+            str(proj_imp / "imp.ipynb"),
+            RuntimeConfig(max_retries=3, network_timeout=2.0),
+            safety_confirmed=True,
+        )
+        assert rep_imp.final_status is ExecutionStatus.FAILED
+        assert len(rep_imp.cycles) == 1
+        assert rep_imp.installed_dependencies == ()
+        assert rep_imp.inconsistencies[0].evidence["reason"] == "non_installable_import_error"
+
+        # pip install failure when transitive dependency is unavailable offline
+        monkeypatch.setenv("PIP_NO_INDEX", "1")
+        monkeypatch.setenv("PIP_FIND_LINKS", str(tmp_path / "empty_links"))
+        (tmp_path / "empty_links").mkdir()
+
+        proj_pip = tmp_path / "proj_pip_fail"
+        proj_pip.mkdir()
+        nb_pip = nbformat.v4.new_notebook(
+            cells=[
+                nbformat.v4.new_code_cell(
+                    "import broken_pkg",
+                    id="bp1",
+                    execution_count=1,
+                    outputs=[],
+                )
+            ],
+            metadata={"language_info": {"name": "python", "version": host_ver}},
+        )
+        nbformat.write(nb_pip, proj_pip / "broken.ipynb")
+
+        rep_pip = orch.verify_notebook(
+            str(proj_pip / "broken.ipynb"),
+            RuntimeConfig(max_retries=3, network_timeout=2.0),
+            safety_confirmed=True,
+        )
+        assert rep_pip.final_status is ExecutionStatus.FAILED
+        assert len(rep_pip.cycles) == 1
+        assert rep_pip.inconsistencies[0].resolution_status is ResolutionStatus.UNRESOLVED
+        assert rep_pip.inconsistencies[0].evidence["decision"] == "pip_install_failed"

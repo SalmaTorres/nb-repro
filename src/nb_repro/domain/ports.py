@@ -6,13 +6,19 @@ All interfaces are defined using typing.Protocol without any I/O or external dep
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Protocol
+from typing import Any, Protocol
 
-from nb_repro.domain.models import CodeCell, DocumentReport, NotebookDoc, RuntimeConfig
+from nb_repro.domain.models import (
+    BatchReport,
+    CodeCell,
+    DocumentReport,
+    NotebookDoc,
+    RuntimeConfig,
+)
 
 
 class ReproducibilityUseCase(Protocol):
-    """Primary port for verifying notebook reproducibility."""
+    """Primary port for verifying single-notebook or directory batch reproducibility."""
 
     def verify_notebook(
         self,
@@ -20,13 +26,40 @@ class ReproducibilityUseCase(Protocol):
         config: RuntimeConfig,
         safety_confirmed: bool = False,
         output_dir: str | None = None,
+        report_filename: str = "report.json",
     ) -> DocumentReport:
-        """Verify reproducibility of the target notebook or directory."""
+        """Verify reproducibility of a single target notebook."""
+        ...
+
+    def verify_target(
+        self,
+        target_path: str,
+        config: RuntimeConfig,
+        safety_confirmed: bool = False,
+        output_dir: str | None = None,
+    ) -> BatchReport:
+        """Verify reproducibility of a notebook file or a directory of notebooks."""
         ...
 
 
 class FileSystemPort(Protocol):
     """Secondary port for deterministic manifests, isolated copies, notebook I/O, and cleanup."""
+
+    def is_directory(self, path: str) -> bool:
+        """Return True when path resolves to an existing directory."""
+        ...
+
+    def has_local_module(self, directory: str, module_name: str) -> bool:
+        """Return True if module_name corresponds to a local .py file or package in directory."""
+        ...
+
+    def discover_notebooks(
+        self,
+        directory: str,
+        exclude_dir: str | None = None,
+    ) -> tuple[str, ...]:
+        """Discover .ipynb files inside directory deterministically, excluding output/VCS/venv dirs."""
+        ...
 
     def compute_file_sha256(self, path: str) -> str:
         """Compute the SHA-256 hex digest of a single file."""
@@ -65,6 +98,15 @@ class FileSystemPort(Protocol):
         """Persist a DocumentReport as JSON inside output_dir and return the output file path."""
         ...
 
+    def write_batch_report(
+        self,
+        report: BatchReport,
+        output_dir: str,
+        filename: str = "batch_report.json",
+    ) -> str:
+        """Persist a BatchReport as JSON inside output_dir and return the output file path."""
+        ...
+
     def cleanup_temp_dir(self, path: str, delete_retries: int = 3) -> bool:
         """Remove a temporary directory with bounded retries on transient OS errors."""
         ...
@@ -75,6 +117,13 @@ class EnvironmentPort(Protocol):
 
     def get_host_python_version(self) -> tuple[int, int, int]:
         """Return the host Python interpreter (major, minor, micro) version."""
+        ...
+
+    def discover_python_candidates(
+        self,
+        target_version: tuple[int, int, int] | None = None,
+    ) -> tuple[tuple[str, tuple[int, int, int]], ...]:
+        """Discover local Python 3.12+ executables paired with their (major, minor, micro) versions."""
         ...
 
     def discover_python_interpreters(
@@ -88,12 +137,38 @@ class EnvironmentPort(Protocol):
         self,
         venv_dir: str,
         python_executable: str | None = None,
+        network_timeout: float = 15.0,
     ) -> str:
         """Create an isolated venv with ipykernel available and return its Python executable."""
         ...
 
     def build_clean_env(self, venv_dir: str, workdir: str) -> dict[str, str]:
         """Build a sanitized environment whitelist anchored to venv_dir and workdir."""
+        ...
+
+    def get_python_version(self, python_executable: str) -> tuple[int, int, int]:
+        """Probe (major, minor, micro) version of python_executable."""
+        ...
+
+    def get_stdlib_modules(self, python_executable: str) -> frozenset[str]:
+        """Return stdlib module names reported by python_executable."""
+        ...
+
+    def get_wheel_tags(self, python_executable: str) -> tuple[str, ...]:
+        """Return ordered PEP 425/600 wheel tags supported by python_executable."""
+        ...
+
+    def get_installed_packages(self, python_executable: str) -> dict[str, str]:
+        """Return normalized installed package names mapped to versions inside the venv."""
+        ...
+
+    def install_wheel_package(
+        self,
+        python_executable: str,
+        wheel_path: str,
+        network_timeout: float = 15.0,
+    ) -> tuple[bool, str]:
+        """Install a verified wheel inside the venv, letting pip resolve transitives."""
         ...
 
 
@@ -121,4 +196,30 @@ class KernelPort(Protocol):
 
     def shutdown(self) -> None:
         """Shut down the kernel and recursively terminate its process tree."""
+        ...
+
+
+class PackageRegistryPort(Protocol):
+    """Secondary port for querying package metadata and binary distributions (PyPI)."""
+
+    def get_package_metadata(
+        self,
+        package_name: str,
+        network_timeout: float = 15.0,
+    ) -> Mapping[str, Any]:
+        """Retrieve JSON metadata for package_name from PyPI within network_timeout."""
+        ...
+
+    def download_wheel(
+        self,
+        url: str,
+        dest_path: str,
+        expected_sha256: str,
+        network_timeout: float = 15.0,
+    ) -> str:
+        """Download a wheel distribution to dest_path and verify its SHA-256 digest."""
+        ...
+
+    def inspect_wheel_modules(self, wheel_path: str) -> frozenset[str]:
+        """Read .dist-info/RECORD and top_level.txt inside wheel_path without extracting."""
         ...

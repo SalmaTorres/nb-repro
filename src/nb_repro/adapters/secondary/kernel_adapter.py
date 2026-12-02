@@ -1,15 +1,19 @@
-"""Jupyter kernel execution adapter using jupyter_client and psutil."""
+"""Jupyter kernel execution adapter using AsyncKernelManager and psutil."""
 
 from __future__ import annotations
 
+import asyncio
+import gc
+import inspect
 import subprocess
+import sys
 import time
 from collections.abc import Mapping
 from queue import Empty
 from typing import Any
 
 import psutil
-from jupyter_client import KernelManager
+from jupyter_client import AsyncKernelManager
 from jupyter_client.kernelspec import KernelSpec
 
 from nb_repro.domain.models import (
@@ -19,6 +23,13 @@ from nb_repro.domain.models import (
 )
 
 _TRUNCATION_MARKER = "\n...[output truncated]"
+
+
+def _new_controlled_event_loop() -> asyncio.AbstractEventLoop:
+    """Create a dedicated event loop that avoids unclosed ProactorEventLoop handles on Windows."""
+    if sys.platform == "win32":
+        return asyncio.WindowsSelectorEventLoopPolicy().new_event_loop()
+    return asyncio.new_event_loop()
 
 
 def _truncate_utf8(text: str, budget_bytes: int) -> str:
@@ -69,7 +80,12 @@ def _truncate_output(output: CellOutput, remaining_bytes: int) -> CellOutput:
             else:
                 truncated_data[mime] = _truncate_utf8(val_str, budget)
                 budget = 0
-        return CellOutput(output_type=output.output_type, data=truncated_data)
+        return CellOutput(
+            output_type=output.output_type,
+            data=truncated_data,
+            metadata=output.metadata,
+            execution_count=output.execution_count,
+        )
     if output.output_type == "error":
         return CellOutput(
             output_type="error",
@@ -80,19 +96,33 @@ def _truncate_output(output: CellOutput, remaining_bytes: int) -> CellOutput:
     return output
 
 
-def _kill_process_tree(pid: int) -> None:
-    """Recursively terminate and kill a kernel process and all of its descendants."""
+def _collect_process_tree(pid: int) -> list[psutil.Process]:
+    """Snapshot a process and its recursive descendants before termination."""
     try:
         parent = psutil.Process(pid)
     except (psutil.NoSuchProcess, psutil.AccessDenied):
-        return
+        return []
 
     try:
         children = parent.children(recursive=True)
     except (psutil.NoSuchProcess, psutil.AccessDenied):
         children = []
 
-    targets = [*children, parent]
+    return [*children, parent]
+
+
+def _kill_process_tree(pid: int, extra_targets: list[psutil.Process] | None = None) -> None:
+    """Recursively terminate and kill a kernel process and all of its descendants."""
+    targets: list[psutil.Process] = []
+    seen_pids: set[int] = set()
+    for proc in _collect_process_tree(pid) + (extra_targets or []):
+        if proc.pid not in seen_pids:
+            seen_pids.add(proc.pid)
+            targets.append(proc)
+
+    if not targets:
+        return
+
     for proc in targets:
         try:
             proc.terminate()
@@ -110,12 +140,25 @@ def _kill_process_tree(pid: int) -> None:
 
 
 class JupyterKernelAdapter:
-    """Manages an isolated jupyter_client kernel over a venv Python interpreter."""
+    """Manages an isolated jupyter_client AsyncKernelManager over a venv Python interpreter."""
 
     def __init__(self) -> None:
-        self._km: KernelManager | None = None
+        self._km: Any = None
         self._kc: Any = None
         self._kernel_pid: int | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+
+    def _run_coro(self, maybe_coro: Any) -> Any:
+        if not inspect.isawaitable(maybe_coro):
+            return maybe_coro
+        if self._loop is None or self._loop.is_closed():
+            self._loop = _new_controlled_event_loop()
+        return self._loop.run_until_complete(maybe_coro)
+
+    def _is_kernel_alive(self) -> bool:
+        if self._km is None:
+            return False
+        return bool(self._run_coro(self._km.is_alive()))
 
     def start(
         self,
@@ -124,10 +167,11 @@ class JupyterKernelAdapter:
         env: Mapping[str, str],
         startup_timeout: float = 30.0,
     ) -> None:
-        """Start an isolated kernel with null stdin and sanitized env."""
+        """Start an isolated kernel with null stdin, sanitized env, and controlled event loop."""
         self.shutdown()
 
-        km = KernelManager()
+        self._loop = _new_controlled_event_loop()
+        km = AsyncKernelManager()
         km._kernel_spec = KernelSpec(  # noqa: SLF001
             argv=[python_executable, "-m", "ipykernel_launcher", "-f", "{connection_file}"],
             display_name="nb-repro-isolated",
@@ -135,14 +179,14 @@ class JupyterKernelAdapter:
         )
 
         try:
-            km.start_kernel(cwd=cwd, env=dict(env), stdin=subprocess.DEVNULL)
+            self._run_coro(km.start_kernel(cwd=cwd, env=dict(env), stdin=subprocess.DEVNULL))
             self._km = km
             self._kernel_pid = self._extract_pid(km)
 
             kc = km.client()
             self._kc = kc
-            kc.start_channels()
-            kc.wait_for_ready(timeout=startup_timeout)
+            self._run_coro(kc.start_channels())
+            self._run_coro(kc.wait_for_ready(timeout=startup_timeout))
         except TimeoutError:
             self.shutdown()
             raise
@@ -155,13 +199,16 @@ class JupyterKernelAdapter:
             self.shutdown()
             raise KernelExecutionError(f"Kernel startup error: {exc}") from exc
 
+    def _poll_channel_msg(self, getter: Any, timeout: float) -> dict[str, Any]:
+        return self._run_coro(getter(timeout=timeout))
+
     def execute_cell(
         self,
         cell: CodeCell,
         cell_timeout: float,
         max_output_bytes: int,
     ) -> CodeCell:
-        """Execute a single cell with timeout and consolidated bounded iopub outputs."""
+        """Execute a single cell requiring both shell execute_reply and iopub status: idle."""
         if self._km is None or self._kc is None:
             raise KernelExecutionError("Kernel is not started.")
 
@@ -173,6 +220,10 @@ class JupyterKernelAdapter:
         total_bytes = 0
         truncated = False
         deadline = time.monotonic() + cell_timeout
+
+        has_shell_channel = hasattr(self._kc, "get_shell_msg")
+        iopub_idle = False
+        shell_reply_received = not has_shell_channel
 
         def _apply_pending_clear() -> None:
             nonlocal pending_clear, total_bytes
@@ -194,7 +245,8 @@ class JupyterKernelAdapter:
                     merged_text = (last.text or "") + (new_out.text or "")
                     added_bytes = len((new_out.text or "").encode("utf-8"))
                     if total_bytes + added_bytes > max_output_bytes:
-                        budget = max(0, max_output_bytes - (total_bytes - len((last.text or "").encode("utf-8"))))
+                        prev_bytes = len((last.text or "").encode("utf-8"))
+                        budget = max(0, max_output_bytes - (total_bytes - prev_bytes))
                         outputs[-1] = CellOutput(
                             output_type="stream",
                             name=last.name,
@@ -224,98 +276,148 @@ class JupyterKernelAdapter:
             if display_id:
                 display_positions[display_id] = len(outputs) - 1
 
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                self.shutdown()
-                raise TimeoutError(f"Cell index {cell.index} exceeded cell_timeout ({cell_timeout}s).")
-
+        def _try_drain_shell(poll_timeout: float) -> None:
+            nonlocal shell_reply_received, execution_count
+            if shell_reply_received or not has_shell_channel:
+                return
             try:
-                msg = self._kc.get_iopub_msg(timeout=min(remaining, 0.5))
-            except Empty:
-                if not self._km.is_alive():
-                    self.shutdown()
-                    raise KernelExecutionError(
-                        f"Kernel died unexpectedly while executing cell index {cell.index}."
-                    )
-                continue
+                shell_msg = self._poll_channel_msg(self._kc.get_shell_msg, poll_timeout)
+            except (Empty, asyncio.TimeoutError, TimeoutError):
+                return
+            if shell_msg.get("parent_header", {}).get("msg_id") != msg_id:
+                return
+            if shell_msg.get("msg_type") != "execute_reply":
+                return
 
-            if msg.get("parent_header", {}).get("msg_id") != msg_id:
-                continue
-
-            msg_type = msg.get("msg_type", "")
-            content = msg.get("content", {})
-
-            if msg_type == "status" and content.get("execution_state") == "idle":
-                break
-            if msg_type == "execute_input":
-                execution_count = content.get("execution_count", execution_count)
-                continue
-            if msg_type == "clear_output":
-                if content.get("wait", False):
-                    pending_clear = True
-                else:
-                    outputs.clear()
-                    display_positions.clear()
-                    total_bytes = 0
-                    pending_clear = False
-                    truncated = False
-                continue
-            if msg_type == "stream":
-                _append_bounded(
-                    CellOutput(
-                        output_type="stream",
-                        name=content.get("name"),
-                        text=content.get("text", ""),
-                    )
-                )
-            elif msg_type == "execute_result":
-                execution_count = content.get("execution_count", execution_count)
-                display_id = content.get("transient", {}).get("display_id")
-                _append_bounded(
-                    CellOutput(
-                        output_type="execute_result",
-                        data=dict(content.get("data", {})),
-                    ),
-                    display_id=display_id,
-                )
-            elif msg_type == "display_data":
-                display_id = content.get("transient", {}).get("display_id")
-                _append_bounded(
-                    CellOutput(
-                        output_type="display_data",
-                        data=dict(content.get("data", {})),
-                    ),
-                    display_id=display_id,
-                )
-            elif msg_type == "update_display_data":
-                display_id = content.get("transient", {}).get("display_id")
-                if display_id and display_id in display_positions and not truncated:
-                    pos = display_positions[display_id]
-                    existing = outputs[pos]
-                    old_bytes = _estimate_output_bytes(existing)
-                    updated = CellOutput(
-                        output_type=existing.output_type,
-                        data=dict(content.get("data", {})),
-                    )
-                    new_bytes = _estimate_output_bytes(updated)
-                    if total_bytes - old_bytes + new_bytes > max_output_bytes:
-                        budget = max(0, max_output_bytes - (total_bytes - old_bytes))
-                        outputs[pos] = _truncate_output(updated, budget)
-                        total_bytes = max_output_bytes
-                        truncated = True
-                    else:
-                        outputs[pos] = updated
-                        total_bytes = total_bytes - old_bytes + new_bytes
-            elif msg_type == "error":
+            shell_content = shell_msg.get("content", {})
+            if shell_content.get("execution_count") is not None:
+                execution_count = shell_content.get("execution_count")
+            if shell_content.get("status") == "error" and not any(
+                o.output_type == "error" for o in outputs
+            ):
                 _append_bounded(
                     CellOutput(
                         output_type="error",
-                        ename=content.get("ename"),
-                        evalue=content.get("evalue"),
-                        traceback=tuple(content.get("traceback", ())),
+                        ename=shell_content.get("ename"),
+                        evalue=shell_content.get("evalue"),
+                        traceback=tuple(shell_content.get("traceback", ())),
                     )
                 )
+            shell_reply_received = True
+
+        while not (iopub_idle and shell_reply_received):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self.shutdown()
+                raise TimeoutError(
+                    f"Cell index {cell.index} exceeded cell_timeout ({cell_timeout}s)."
+                )
+
+            if not iopub_idle:
+                try:
+                    msg = self._poll_channel_msg(
+                        self._kc.get_iopub_msg,
+                        min(remaining, 0.25),
+                    )
+                except (Empty, asyncio.TimeoutError, TimeoutError):
+                    if not self._is_kernel_alive():
+                        self.shutdown()
+                        raise KernelExecutionError(
+                            f"Kernel died unexpectedly while executing cell index {cell.index}."
+                        )
+                    _try_drain_shell(0.01)
+                    continue
+
+                if msg.get("parent_header", {}).get("msg_id") != msg_id:
+                    continue
+
+                msg_type = msg.get("msg_type", "")
+                content = msg.get("content", {})
+
+                if msg_type == "status" and content.get("execution_state") == "idle":
+                    iopub_idle = True
+                    _try_drain_shell(0.01)
+                    continue
+                if msg_type == "execute_input":
+                    execution_count = content.get("execution_count", execution_count)
+                    continue
+                if msg_type == "clear_output":
+                    if content.get("wait", False):
+                        pending_clear = True
+                    else:
+                        outputs.clear()
+                        display_positions.clear()
+                        total_bytes = 0
+                        pending_clear = False
+                        truncated = False
+                    continue
+                if msg_type == "stream":
+                    _append_bounded(
+                        CellOutput(
+                            output_type="stream",
+                            name=content.get("name"),
+                            text=content.get("text", ""),
+                        )
+                    )
+                elif msg_type == "execute_result":
+                    execution_count = content.get("execution_count", execution_count)
+                    display_id = content.get("transient", {}).get("display_id")
+                    _append_bounded(
+                        CellOutput(
+                            output_type="execute_result",
+                            data=dict(content.get("data", {})),
+                            metadata=dict(content.get("metadata", {})),
+                            execution_count=content.get("execution_count"),
+                        ),
+                        display_id=display_id,
+                    )
+                elif msg_type == "display_data":
+                    display_id = content.get("transient", {}).get("display_id")
+                    _append_bounded(
+                        CellOutput(
+                            output_type="display_data",
+                            data=dict(content.get("data", {})),
+                            metadata=dict(content.get("metadata", {})),
+                        ),
+                        display_id=display_id,
+                    )
+                elif msg_type == "update_display_data":
+                    display_id = content.get("transient", {}).get("display_id")
+                    if display_id and display_id in display_positions and not truncated:
+                        pos = display_positions[display_id]
+                        existing = outputs[pos]
+                        old_bytes = _estimate_output_bytes(existing)
+                        updated = CellOutput(
+                            output_type=existing.output_type,
+                            data=dict(content.get("data", {})),
+                            metadata=dict(content.get("metadata", {})),
+                            execution_count=existing.execution_count,
+                        )
+                        new_bytes = _estimate_output_bytes(updated)
+                        if total_bytes - old_bytes + new_bytes > max_output_bytes:
+                            budget = max(0, max_output_bytes - (total_bytes - old_bytes))
+                            outputs[pos] = _truncate_output(updated, budget)
+                            total_bytes = max_output_bytes
+                            truncated = True
+                        else:
+                            outputs[pos] = updated
+                            total_bytes = total_bytes - old_bytes + new_bytes
+                elif msg_type == "error":
+                    _append_bounded(
+                        CellOutput(
+                            output_type="error",
+                            ename=content.get("ename"),
+                            evalue=content.get("evalue"),
+                            traceback=tuple(content.get("traceback", ())),
+                        )
+                    )
+            else:
+                _try_drain_shell(min(remaining, 0.25))
+                if not shell_reply_received and not self._is_kernel_alive():
+                    self.shutdown()
+                    raise KernelExecutionError(
+                        f"Kernel died before shell execute_reply for cell index {cell.index}."
+                    )
 
         return CodeCell(
             id=cell.id,
@@ -323,38 +425,84 @@ class JupyterKernelAdapter:
             source=cell.source,
             execution_count=execution_count,
             outputs=tuple(outputs),
+            cell_type=cell.cell_type,
+            metadata=cell.metadata,
         )
 
     def shutdown(self) -> None:
-        """Stop channels, kill kernel process tree recursively, and clean up manager."""
+        """Stop channels, shut down kernel, kill process tree, destroy ZMQ contexts, and close loop."""
         kc = self._kc
         km = self._km
         pid = self._kernel_pid
+        loop = self._loop
 
         self._kc = None
         self._km = None
         self._kernel_pid = None
+        self._loop = None
+
+        snapshot_targets = _collect_process_tree(pid) if pid is not None else []
+
+        def _run_with_loop(maybe_coro: Any) -> Any:
+            if not inspect.isawaitable(maybe_coro):
+                return maybe_coro
+            if loop is not None and not loop.is_closed():
+                return loop.run_until_complete(maybe_coro)
+            temp_loop = _new_controlled_event_loop()
+            try:
+                return temp_loop.run_until_complete(maybe_coro)
+            finally:
+                temp_loop.close()
 
         if kc is not None:
             try:
-                kc.stop_channels()
+                _run_with_loop(kc.stop_channels())
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                if getattr(kc, "_created_context", False):
+                    kc_ctx = getattr(kc, "context", None)
+                    if kc_ctx is not None and not kc_ctx.closed:
+                        kc_ctx.destroy(linger=0)
+            except Exception:  # noqa: BLE001
+                pass
+
+        if km is not None:
+            try:
+                is_alive = bool(_run_with_loop(km.is_alive()))
+                if is_alive:
+                    _run_with_loop(km.shutdown_kernel(now=True))
+                else:
+                    _run_with_loop(km.cleanup_resources())
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                km_ctx = getattr(km, "context", None)
+                if km_ctx is not None and not km_ctx.closed:
+                    km_ctx.destroy(linger=0)
             except Exception:  # noqa: BLE001
                 pass
 
         if pid is not None:
-            _kill_process_tree(pid)
+            _kill_process_tree(pid, extra_targets=snapshot_targets)
 
-        if km is not None:
+        if kc is not None or km is not None:
+            del kc
+            del km
+            gc.collect()
+
+        if loop is not None and not loop.is_closed():
             try:
-                if km.is_alive():
-                    km.shutdown_kernel(now=True)
-                else:
-                    km.cleanup_resources()
+                loop.run_until_complete(loop.shutdown_asyncgens())
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                loop.close()
             except Exception:  # noqa: BLE001
                 pass
 
     @staticmethod
-    def _extract_pid(km: KernelManager) -> int | None:
+    def _extract_pid(km: Any) -> int | None:
         provisioner = getattr(km, "provisioner", None)
         process = getattr(provisioner, "process", None) if provisioner is not None else None
         pid = getattr(process, "pid", None) if process is not None else None

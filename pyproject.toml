@@ -12,6 +12,7 @@ dependencies = [
     "nbformat>=5.10.0",
     "jupyter_client>=8.6.0",
     "psutil>=5.9.0",
+    "packaging>=24.0",
     "pytest>=8.0.0",
 ]
 
