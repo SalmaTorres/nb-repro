@@ -5,9 +5,10 @@ All interfaces are defined using typing.Protocol without any I/O or external dep
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Protocol
 
-from nb_repro.domain.models import DocumentReport, NotebookDoc, RuntimeConfig
+from nb_repro.domain.models import CodeCell, DocumentReport, NotebookDoc, RuntimeConfig
 
 
 class ReproducibilityUseCase(Protocol):
@@ -70,24 +71,54 @@ class FileSystemPort(Protocol):
 
 
 class EnvironmentPort(Protocol):
-    """Secondary port for host Python inspection and workdir safety checks."""
+    """Secondary port for Python interpreter discovery, isolated venvs, and clean env."""
 
     def get_host_python_version(self) -> tuple[int, int, int]:
         """Return the host Python interpreter (major, minor, micro) version."""
         ...
 
-    def get_workdir_size_bytes(self, workdir: str) -> int:
-        """Return total size in bytes of the execution working directory."""
+    def discover_python_interpreters(
+        self,
+        target_version: tuple[int, int, int] | None = None,
+    ) -> tuple[str, ...]:
+        """Discover local Python 3.12+ interpreters compatible with target_version."""
         ...
 
-    def cleanup_workdir(self, workdir: str, retries: int) -> bool:
-        """Remove temporary execution artifacts with retry support."""
+    def create_isolated_venv(
+        self,
+        venv_dir: str,
+        python_executable: str | None = None,
+    ) -> str:
+        """Create an isolated venv with ipykernel available and return its Python executable."""
+        ...
+
+    def build_clean_env(self, venv_dir: str, workdir: str) -> dict[str, str]:
+        """Build a sanitized environment whitelist anchored to venv_dir and workdir."""
         ...
 
 
-class KernelExecutorPort(Protocol):
-    """Secondary port for executing a notebook inside an isolated Jupyter kernel."""
+class KernelPort(Protocol):
+    """Secondary port for executing notebook cells inside an isolated Jupyter kernel."""
 
-    def execute_notebook(self, notebook: NotebookDoc, config: RuntimeConfig) -> NotebookDoc:
-        """Execute all code cells of a notebook and return a new NotebookDoc with outputs."""
+    def start(
+        self,
+        python_executable: str,
+        cwd: str,
+        env: Mapping[str, str],
+        startup_timeout: float = 30.0,
+    ) -> None:
+        """Start a kernel on the isolated venv interpreter with null stdin and clean env."""
+        ...
+
+    def execute_cell(
+        self,
+        cell: CodeCell,
+        cell_timeout: float,
+        max_output_bytes: int,
+    ) -> CodeCell:
+        """Execute a single cell with timeout, consolidating and bounding iopub outputs."""
+        ...
+
+    def shutdown(self) -> None:
+        """Shut down the kernel and recursively terminate its process tree."""
         ...

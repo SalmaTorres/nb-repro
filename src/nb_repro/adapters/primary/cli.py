@@ -26,7 +26,7 @@ def build_use_case() -> ReproducibilityUseCase:
     return ReproducibilityOrchestrator(
         fs_port=FsAdapter(),
         env_port=LocalEnvironmentAdapter(),
-        kernel_executor=JupyterKernelAdapter(),
+        kernel_port=JupyterKernelAdapter(),
     )
 
 

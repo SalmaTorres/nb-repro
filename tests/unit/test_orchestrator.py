@@ -1,0 +1,484 @@
+"""Unit tests for ReproducibilityOrchestrator, env whitelist, and kernel iopub consolidation."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Callable, Mapping
+from typing import Any
+
+import pytest
+
+from nb_repro.adapters.secondary.env_adapter import LocalEnvironmentAdapter
+from nb_repro.adapters.secondary.kernel_adapter import JupyterKernelAdapter
+from nb_repro.application.orchestrator import ReproducibilityOrchestrator
+from nb_repro.domain.models import (
+    CellOutput,
+    CodeCell,
+    DocumentReport,
+    ExecutionStatus,
+    KernelExecutionError,
+    NotebookDoc,
+    RuntimeConfig,
+    SkipReason,
+)
+
+
+class FakeFileSystemPort:
+    """In-memory fake implementing FileSystemPort."""
+
+    def __init__(self, doc: NotebookDoc, dir_sha256: str = "dir_hash_v1") -> None:
+        self.doc = doc
+        self.dir_sha256 = dir_sha256
+        self.workdir_size_bytes = 128
+        self.created_copies: list[str] = []
+        self.active_temp_dirs: set[str] = set()
+        self.cleaned_dirs: list[str] = []
+        self.written_reports: list[tuple[DocumentReport, str, str]] = []
+        self._copy_seq = 0
+
+    def compute_file_sha256(self, path: str) -> str:
+        return self.doc.sha256 or "file_hash"
+
+    def compute_directory_manifest(self, directory: str) -> dict[str, str]:
+        return {"demo.ipynb": self.compute_file_sha256(directory)}
+
+    def compute_directory_sha256(self, directory: str) -> str:
+        return self.dir_sha256
+
+    def validate_workdir_size(self, directory: str, max_workdir_bytes: int) -> int:
+        if self.workdir_size_bytes > max_workdir_bytes:
+            raise ValueError("Exceeds max_workdir_bytes")
+        return self.workdir_size_bytes
+
+    def create_isolated_copy(self, source_dir: str, dest_dir: str | None = None) -> str:
+        self._copy_seq += 1
+        copy_path = dest_dir or f"/tmp/fake_copy_{self._copy_seq}"
+        self.created_copies.append(copy_path)
+        self.active_temp_dirs.add(copy_path)
+        return copy_path
+
+    def read_notebook(self, path: str) -> NotebookDoc:
+        return self.doc
+
+    def write_notebook(self, notebook: NotebookDoc, path: str) -> None:
+        self.doc = notebook
+
+    def write_report(
+        self,
+        report: DocumentReport,
+        output_dir: str,
+        filename: str = "report.json",
+    ) -> str:
+        self.written_reports.append((report, output_dir, filename))
+        return f"{output_dir}/{filename}"
+
+    def cleanup_temp_dir(self, path: str, delete_retries: int = 3) -> bool:
+        self.cleaned_dirs.append(path)
+        self.active_temp_dirs.discard(path)
+        return True
+
+
+class FakeEnvironmentPort:
+    """In-memory fake implementing EnvironmentPort."""
+
+    def __init__(
+        self,
+        host_version: tuple[int, int, int] = (3, 12, 4),
+        fs_port: FakeFileSystemPort | None = None,
+    ) -> None:
+        self.host_version = host_version
+        self.fs_port = fs_port
+        self.created_venvs: list[str] = []
+        self.built_envs: list[tuple[str, str]] = []
+
+    def get_host_python_version(self) -> tuple[int, int, int]:
+        return self.host_version
+
+    def discover_python_interpreters(
+        self,
+        target_version: tuple[int, int, int] | None = None,
+    ) -> tuple[str, ...]:
+        return ("/usr/bin/python3.12",)
+
+    def create_isolated_venv(
+        self,
+        venv_dir: str,
+        python_executable: str | None = None,
+    ) -> str:
+        self.created_venvs.append(venv_dir)
+        if self.fs_port is not None:
+            self.fs_port.active_temp_dirs.add(venv_dir)
+        return f"{venv_dir}/bin/python"
+
+    def build_clean_env(self, venv_dir: str, workdir: str) -> dict[str, str]:
+        self.built_envs.append((venv_dir, workdir))
+        return {
+            "PATH": f"{venv_dir}/bin:/usr/bin",
+            "VIRTUAL_ENV": venv_dir,
+            "PIP_REQUIRE_VIRTUALENV": "1",
+            "HOME": workdir,
+            "TEMP": workdir,
+        }
+
+
+class FakeKernelPort:
+    """In-memory fake implementing KernelPort with scriptable cell behavior."""
+
+    def __init__(
+        self,
+        cell_handler: Callable[[int, CodeCell], CodeCell] | None = None,
+    ) -> None:
+        self._handler = cell_handler
+        self.start_calls: list[tuple[str, str, dict[str, str]]] = []
+        self.executed_calls: list[tuple[int, CodeCell]] = []
+        self.shutdown_calls = 0
+        self.is_running = False
+        self._cycle_index = 0
+
+    def start(
+        self,
+        python_executable: str,
+        cwd: str,
+        env: Mapping[str, str],
+        startup_timeout: float = 30.0,
+    ) -> None:
+        self._cycle_index += 1
+        self.is_running = True
+        self.start_calls.append((python_executable, cwd, dict(env)))
+
+    def execute_cell(
+        self,
+        cell: CodeCell,
+        cell_timeout: float,
+        max_output_bytes: int,
+    ) -> CodeCell:
+        self.executed_calls.append((self._cycle_index, cell))
+        if self._handler is not None:
+            return self._handler(self._cycle_index, cell)
+        return cell
+
+    def shutdown(self) -> None:
+        self.is_running = False
+        self.shutdown_calls += 1
+
+
+def _sample_valid_doc() -> NotebookDoc:
+    return NotebookDoc(
+        path="/repo/demo.ipynb",
+        cells=(
+            CodeCell(
+                id="c1",
+                index=0,
+                source="x = 21 * 2\nprint(x)",
+                execution_count=1,
+                outputs=(CellOutput(output_type="stream", name="stdout", text="42\n"),),
+            ),
+            CodeCell(
+                id="c2",
+                index=1,
+                source="x",
+                execution_count=2,
+                outputs=(CellOutput(output_type="execute_result", data={"text/plain": "42"}),),
+            ),
+        ),
+        metadata={
+            "kernelspec": {"name": "python3", "language": "python", "display_name": "Python 3"},
+            "language_info": {"name": "python", "version": "3.12.4"},
+        },
+        sha256="nb_sha",
+    )
+
+
+class TestOrchestratorStateMachine:
+    """Verify nominal flow, skip flow, controlled-exception restart, and cleanup."""
+
+    def test_nominal_flow_matches_creates_copy_venv_and_cleans_up(self) -> None:
+        doc = _sample_valid_doc()
+        fs = FakeFileSystemPort(doc, dir_sha256="initial_sha")
+        env = FakeEnvironmentPort(fs_port=fs)
+        kernel = FakeKernelPort()
+        orchestrator = ReproducibilityOrchestrator(fs_port=fs, env_port=env, kernel_port=kernel)
+
+        report = orchestrator.verify_notebook(
+            notebook_path="/repo/demo.ipynb",
+            config=RuntimeConfig(),
+            safety_confirmed=True,
+            output_dir="/out",
+        )
+
+        assert report.final_status is ExecutionStatus.MATCHED
+        assert report.exact_match is True
+        assert report.match_rate == 1.0
+        assert report.initial_sha256 == "initial_sha"
+        assert report.final_sha256 == "initial_sha"
+        assert len(report.cycles) == 1
+        assert len(fs.created_copies) == 1
+        assert len(env.created_venvs) == 1
+        assert len(kernel.start_calls) == 1
+        assert kernel.start_calls[0][1] == fs.created_copies[0]
+        assert kernel.start_calls[0][2]["PIP_REQUIRE_VIRTUALENV"] == "1"
+        assert kernel.shutdown_calls >= 1
+        assert fs.active_temp_dirs == set()
+        assert len(fs.written_reports) == 1
+        assert fs.written_reports[0][1] == "/out"
+
+    def test_skips_invalid_metadata_without_creating_copy_or_kernel(self) -> None:
+        doc = NotebookDoc(
+            path="/repo/r_nb.ipynb",
+            cells=(CodeCell(id="c1", index=0, source="x <- 1"),),
+            metadata={"language_info": {"name": "R", "version": "4.3.1"}},
+        )
+        fs = FakeFileSystemPort(doc)
+        env = FakeEnvironmentPort(fs_port=fs)
+        kernel = FakeKernelPort()
+        orchestrator = ReproducibilityOrchestrator(fs_port=fs, env_port=env, kernel_port=kernel)
+
+        report = orchestrator.verify_notebook(
+            notebook_path="/repo/r_nb.ipynb",
+            config=RuntimeConfig(),
+            safety_confirmed=True,
+            output_dir="/out",
+        )
+
+        assert report.final_status is ExecutionStatus.SKIPPED
+        assert report.skip_reason is SkipReason.NON_PYTHON_LANGUAGE
+        assert fs.created_copies == []
+        assert env.created_venvs == []
+        assert kernel.start_calls == []
+        assert len(fs.written_reports) == 1
+
+    def test_aborts_without_safety_confirmation(self) -> None:
+        doc = _sample_valid_doc()
+        fs = FakeFileSystemPort(doc)
+        env = FakeEnvironmentPort(fs_port=fs)
+        kernel = FakeKernelPort()
+        orchestrator = ReproducibilityOrchestrator(fs_port=fs, env_port=env, kernel_port=kernel)
+
+        report = orchestrator.verify_notebook(
+            notebook_path="/repo/demo.ipynb",
+            config=RuntimeConfig(),
+            safety_confirmed=False,
+        )
+
+        assert report.final_status is ExecutionStatus.ABORTED
+        assert fs.created_copies == []
+        assert kernel.start_calls == []
+
+    def test_minimal_restart_cycle_on_controlled_exception(self) -> None:
+        doc = _sample_valid_doc()
+        fs = FakeFileSystemPort(doc)
+        env = FakeEnvironmentPort(fs_port=fs)
+
+        def flaky_handler(cycle: int, cell: CodeCell) -> CodeCell:
+            if cycle == 1 and cell.index == 1:
+                raise KernelExecutionError("transient kernel crash")
+            return cell
+
+        kernel = FakeKernelPort(cell_handler=flaky_handler)
+        orchestrator = ReproducibilityOrchestrator(fs_port=fs, env_port=env, kernel_port=kernel)
+
+        report = orchestrator.verify_notebook(
+            notebook_path="/repo/demo.ipynb",
+            config=RuntimeConfig(max_retries=1),
+            safety_confirmed=True,
+            output_dir="/out",
+        )
+
+        assert report.final_status is ExecutionStatus.MATCHED
+        assert report.exact_match is True
+        assert len(report.cycles) == 2
+        assert report.cycles[0].status is ExecutionStatus.FAILED
+        assert "transient kernel crash" in (report.cycles[0].error_message or "")
+        assert report.cycles[1].status is ExecutionStatus.MATCHED
+        assert len(fs.created_copies) == 2
+        assert kernel.start_calls[0][1] != kernel.start_calls[1][1]
+        assert kernel.shutdown_calls >= 2
+        assert fs.active_temp_dirs == set()
+
+    def test_exhausted_timeout_and_unexpected_error_cleanup_in_finally(self) -> None:
+        doc = _sample_valid_doc()
+        fs = FakeFileSystemPort(doc)
+        env = FakeEnvironmentPort(fs_port=fs)
+
+        def always_timeout(_cycle: int, _cell: CodeCell) -> CodeCell:
+            raise TimeoutError("cell timed out")
+
+        kernel_timeout = FakeKernelPort(cell_handler=always_timeout)
+        orchestrator = ReproducibilityOrchestrator(
+            fs_port=fs,
+            env_port=env,
+            kernel_port=kernel_timeout,
+        )
+
+        report = orchestrator.verify_notebook(
+            notebook_path="/repo/demo.ipynb",
+            config=RuntimeConfig(max_retries=1),
+            safety_confirmed=True,
+            output_dir="/out",
+        )
+        assert report.final_status is ExecutionStatus.TIMEOUT
+        assert len(report.cycles) == 2
+        assert fs.active_temp_dirs == set()
+        assert len(fs.written_reports) == 1
+
+        # Unexpected non-controlled exception still runs finally cleanup
+        fs2 = FakeFileSystemPort(doc)
+        env2 = FakeEnvironmentPort(fs_port=fs2)
+
+        def unexpected_boom(_cycle: int, _cell: CodeCell) -> CodeCell:
+            raise OSError("unhandled system error")
+
+        kernel_boom = FakeKernelPort(cell_handler=unexpected_boom)
+        orchestrator2 = ReproducibilityOrchestrator(
+            fs_port=fs2,
+            env_port=env2,
+            kernel_port=kernel_boom,
+        )
+        with pytest.raises(OSError, match="unhandled system error"):
+            orchestrator2.verify_notebook(
+                notebook_path="/repo/demo.ipynb",
+                config=RuntimeConfig(),
+                safety_confirmed=True,
+            )
+        assert fs2.active_temp_dirs == set()
+        assert kernel_boom.shutdown_calls >= 1
+
+    def test_detects_original_directory_integrity_violation(self) -> None:
+        doc = _sample_valid_doc()
+        fs = FakeFileSystemPort(doc, dir_sha256="before_hash")
+        env = FakeEnvironmentPort(fs_port=fs)
+
+        def tamper_handler(_cycle: int, cell: CodeCell) -> CodeCell:
+            fs.dir_sha256 = "after_tampered_hash"
+            return cell
+
+        kernel = FakeKernelPort(cell_handler=tamper_handler)
+        orchestrator = ReproducibilityOrchestrator(fs_port=fs, env_port=env, kernel_port=kernel)
+
+        report = orchestrator.verify_notebook(
+            notebook_path="/repo/demo.ipynb",
+            config=RuntimeConfig(),
+            safety_confirmed=True,
+        )
+
+        assert report.final_status is ExecutionStatus.ABORTED
+        assert report.exact_match is False
+        assert report.initial_sha256 == "before_hash"
+        assert report.final_sha256 == "after_tampered_hash"
+
+
+class TestEnvAndKernelConsolidation:
+    """Verify clean env whitelist and iopub consolidation/truncation rules."""
+
+    def test_build_clean_env_whitelist(self, tmp_path: Any) -> None:
+        adapter = LocalEnvironmentAdapter()
+        venv_dir = str(tmp_path / "my_venv")
+        workdir = str(tmp_path / "my_work")
+        clean = adapter.build_clean_env(venv_dir, workdir)
+
+        expected_bin = "Scripts" if os.name == "nt" else "bin"
+        assert clean["PATH"].startswith(os.path.join(venv_dir, expected_bin))
+        assert clean["VIRTUAL_ENV"] == venv_dir
+        assert clean["PIP_REQUIRE_VIRTUALENV"] == "1"
+        assert clean["HOME"] == workdir
+        assert clean["TEMP"] == workdir
+        if os.name == "nt":
+            assert "SYSTEMROOT" in clean
+            assert clean["USERPROFILE"] == workdir
+
+    def test_kernel_adapter_consolidates_iopub_and_truncates_outputs(self) -> None:
+        class _FakeClient:
+            def __init__(self, msgs: list[dict[str, Any]]) -> None:
+                self._msgs = list(msgs)
+
+            def execute(self, source: str, allow_stdin: bool = True) -> str:
+                assert allow_stdin is False
+                return "msg-1"
+
+            def get_iopub_msg(self, timeout: float = 0.5) -> dict[str, Any]:
+                return self._msgs.pop(0)
+
+            def stop_channels(self) -> None:
+                pass
+
+        class _FakeManager:
+            def is_alive(self) -> bool:
+                return True
+
+            def shutdown_kernel(self, now: bool = True) -> None:
+                pass
+
+        messages = [
+            {
+                "parent_header": {"msg_id": "msg-1"},
+                "msg_type": "stream",
+                "content": {"name": "stdout", "text": "temporary\n"},
+            },
+            {
+                "parent_header": {"msg_id": "msg-1"},
+                "msg_type": "clear_output",
+                "content": {"wait": False},
+            },
+            {
+                "parent_header": {"msg_id": "msg-1"},
+                "msg_type": "stream",
+                "content": {"name": "stdout", "text": "part1-"},
+            },
+            {
+                "parent_header": {"msg_id": "msg-1"},
+                "msg_type": "stream",
+                "content": {"name": "stdout", "text": "part2\n"},
+            },
+            {
+                "parent_header": {"msg_id": "msg-1"},
+                "msg_type": "display_data",
+                "content": {"data": {"text/plain": "v1"}, "transient": {"display_id": "d1"}},
+            },
+            {
+                "parent_header": {"msg_id": "msg-1"},
+                "msg_type": "update_display_data",
+                "content": {"data": {"text/plain": "v2"}, "transient": {"display_id": "d1"}},
+            },
+            {
+                "parent_header": {"msg_id": "msg-1"},
+                "msg_type": "status",
+                "content": {"execution_state": "idle"},
+            },
+        ]
+
+        adapter = JupyterKernelAdapter()
+        adapter._km = _FakeManager()  # type: ignore[assignment]
+        adapter._kc = _FakeClient(messages)
+
+        res = adapter.execute_cell(
+            CodeCell(id="c1", index=0, source="print('hi')"),
+            cell_timeout=5.0,
+            max_output_bytes=4096,
+        )
+        assert len(res.outputs) == 2
+        assert res.outputs[0] == CellOutput(output_type="stream", name="stdout", text="part1-part2\n")
+        assert res.outputs[1] == CellOutput(output_type="display_data", data={"text/plain": "v2"})
+
+        # Verify max_output_bytes truncation
+        long_msgs = [
+            {
+                "parent_header": {"msg_id": "msg-1"},
+                "msg_type": "stream",
+                "content": {"name": "stdout", "text": "A" * 200},
+            },
+            {
+                "parent_header": {"msg_id": "msg-1"},
+                "msg_type": "status",
+                "content": {"execution_state": "idle"},
+            },
+        ]
+        adapter._kc = _FakeClient(long_msgs)
+        truncated_cell = adapter.execute_cell(
+            CodeCell(id="c2", index=1, source="print('A'*200)"),
+            cell_timeout=5.0,
+            max_output_bytes=50,
+        )
+        assert len(truncated_cell.outputs) == 1
+        text_val = truncated_cell.outputs[0].text or ""
+        assert len(text_val.encode("utf-8")) <= 50
+        assert "truncated" in text_val

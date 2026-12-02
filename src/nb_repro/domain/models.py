@@ -65,6 +65,10 @@ class WorkdirLimitError(ValueError):
     """Raised when a directory exceeds the configured max_workdir_bytes limit."""
 
 
+class KernelExecutionError(RuntimeError):
+    """Controlled domain exception for kernel startup, crash, or execution errors."""
+
+
 @dataclass(frozen=True, slots=True)
 class CellOutput:
     """Immutable representation of a Jupyter code cell output."""

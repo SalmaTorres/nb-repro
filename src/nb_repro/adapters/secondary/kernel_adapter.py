@@ -1,117 +1,361 @@
-"""Jupyter kernel execution secondary adapter using jupyter_client."""
+"""Jupyter kernel execution adapter using jupyter_client and psutil."""
 
 from __future__ import annotations
 
+import subprocess
 import time
+from collections.abc import Mapping
 from queue import Empty
 from typing import Any
 
+import psutil
 from jupyter_client import KernelManager
+from jupyter_client.kernelspec import KernelSpec
 
-from nb_repro.domain.models import CellOutput, CodeCell, NotebookDoc, RuntimeConfig
+from nb_repro.domain.models import (
+    CellOutput,
+    CodeCell,
+    KernelExecutionError,
+)
+
+_TRUNCATION_MARKER = "\n...[output truncated]"
 
 
-def _iopub_msg_to_output(msg_type: str, content: dict[str, Any]) -> CellOutput | None:
-    if msg_type == "stream":
+def _truncate_utf8(text: str, budget_bytes: int) -> str:
+    if budget_bytes <= 0:
+        return ""
+    encoded = text.encode("utf-8")
+    if len(encoded) <= budget_bytes:
+        return text
+    marker_bytes = _TRUNCATION_MARKER.encode("utf-8")
+    if budget_bytes <= len(marker_bytes):
+        return encoded[:budget_bytes].decode("utf-8", errors="ignore")
+    sliced = encoded[: budget_bytes - len(marker_bytes)].decode("utf-8", errors="ignore")
+    return sliced + _TRUNCATION_MARKER
+
+
+def _estimate_output_bytes(output: CellOutput) -> int:
+    total = 0
+    if output.text is not None:
+        total += len(output.text.encode("utf-8"))
+    for key, val in output.data.items():
+        total += len(str(key).encode("utf-8")) + len(str(val).encode("utf-8"))
+    if output.ename:
+        total += len(output.ename.encode("utf-8"))
+    if output.evalue:
+        total += len(output.evalue.encode("utf-8"))
+    for line in output.traceback:
+        total += len(line.encode("utf-8"))
+    return total
+
+
+def _truncate_output(output: CellOutput, remaining_bytes: int) -> CellOutput:
+    if output.output_type == "stream":
         return CellOutput(
             output_type="stream",
-            name=content.get("name"),
-            text=content.get("text", ""),
+            name=output.name,
+            text=_truncate_utf8(output.text or "", remaining_bytes),
         )
-    if msg_type == "execute_result":
-        return CellOutput(
-            output_type="execute_result",
-            data=dict(content.get("data", {})),
-        )
-    if msg_type == "display_data":
-        return CellOutput(
-            output_type="display_data",
-            data=dict(content.get("data", {})),
-        )
-    if msg_type == "error":
+    if output.output_type in ("execute_result", "display_data"):
+        truncated_data: dict[str, Any] = {}
+        budget = remaining_bytes
+        for mime, val in output.data.items():
+            if budget <= 0:
+                break
+            val_str = str(val)
+            if len(val_str.encode("utf-8")) <= budget:
+                truncated_data[mime] = val
+                budget -= len(val_str.encode("utf-8"))
+            else:
+                truncated_data[mime] = _truncate_utf8(val_str, budget)
+                budget = 0
+        return CellOutput(output_type=output.output_type, data=truncated_data)
+    if output.output_type == "error":
         return CellOutput(
             output_type="error",
-            ename=content.get("ename"),
-            evalue=content.get("evalue"),
-            traceback=tuple(content.get("traceback", ())),
+            ename=output.ename,
+            evalue=_truncate_utf8(output.evalue or "", remaining_bytes),
+            traceback=(),
         )
-    return None
+    return output
+
+
+def _kill_process_tree(pid: int) -> None:
+    """Recursively terminate and kill a kernel process and all of its descendants."""
+    try:
+        parent = psutil.Process(pid)
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        return
+
+    try:
+        children = parent.children(recursive=True)
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        children = []
+
+    targets = [*children, parent]
+    for proc in targets:
+        try:
+            proc.terminate()
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+
+    _, alive = psutil.wait_procs(targets, timeout=1.0)
+    for proc in alive:
+        try:
+            proc.kill()
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+    if alive:
+        psutil.wait_procs(alive, timeout=1.0)
 
 
 class JupyterKernelAdapter:
-    """Executes notebook code cells in a fresh isolated Jupyter kernel."""
+    """Manages an isolated jupyter_client kernel over a venv Python interpreter."""
 
-    def execute_notebook(self, notebook: NotebookDoc, config: RuntimeConfig) -> NotebookDoc:
-        """Run every code cell sequentially and return an executed NotebookDoc."""
-        kernel_name = str(notebook.kernelspec.get("name", "python3"))
-        km = KernelManager(kernel_name=kernel_name)
-        km.start_kernel()
-        kc = km.client()
-        kc.start_channels()
+    def __init__(self) -> None:
+        self._km: KernelManager | None = None
+        self._kc: Any = None
+        self._kernel_pid: int | None = None
 
-        executed_cells: list[CodeCell] = []
-        doc_deadline = time.monotonic() + config.doc_timeout
-        total_output_bytes = 0
+    def start(
+        self,
+        python_executable: str,
+        cwd: str,
+        env: Mapping[str, str],
+        startup_timeout: float = 30.0,
+    ) -> None:
+        """Start an isolated kernel with null stdin and sanitized env."""
+        self.shutdown()
+
+        km = KernelManager()
+        km._kernel_spec = KernelSpec(  # noqa: SLF001
+            argv=[python_executable, "-m", "ipykernel_launcher", "-f", "{connection_file}"],
+            display_name="nb-repro-isolated",
+            language="python",
+        )
 
         try:
-            kc.wait_for_ready(timeout=config.cell_timeout)
-            for cell in notebook.cells:
-                remaining_doc = doc_deadline - time.monotonic()
-                if remaining_doc <= 0:
-                    raise TimeoutError("Document execution exceeded doc_timeout.")
+            km.start_kernel(cwd=cwd, env=dict(env), stdin=subprocess.DEVNULL)
+            self._km = km
+            self._kernel_pid = self._extract_pid(km)
 
-                cell_timeout = min(config.cell_timeout, remaining_doc)
-                msg_id = kc.execute(cell.source)
-                outputs: list[CellOutput] = []
-                execution_count: int | None = cell.execution_count
-                cell_deadline = time.monotonic() + cell_timeout
+            kc = km.client()
+            self._kc = kc
+            kc.start_channels()
+            kc.wait_for_ready(timeout=startup_timeout)
+        except TimeoutError:
+            self.shutdown()
+            raise
+        except RuntimeError as exc:
+            self.shutdown()
+            if "didn't respond" in str(exc).lower():
+                raise TimeoutError(f"Kernel startup timed out: {exc}") from exc
+            raise KernelExecutionError(f"Kernel failed to start: {exc}") from exc
+        except Exception as exc:
+            self.shutdown()
+            raise KernelExecutionError(f"Kernel startup error: {exc}") from exc
 
-                while True:
-                    remaining_cell = cell_deadline - time.monotonic()
-                    if remaining_cell <= 0:
-                        raise TimeoutError(f"Cell index {cell.index} exceeded cell_timeout.")
+    def execute_cell(
+        self,
+        cell: CodeCell,
+        cell_timeout: float,
+        max_output_bytes: int,
+    ) -> CodeCell:
+        """Execute a single cell with timeout and consolidated bounded iopub outputs."""
+        if self._km is None or self._kc is None:
+            raise KernelExecutionError("Kernel is not started.")
 
-                    try:
-                        msg = kc.get_iopub_msg(timeout=min(remaining_cell, 1.0))
-                    except Empty:
-                        continue
+        msg_id = self._kc.execute(cell.source, allow_stdin=False)
+        outputs: list[CellOutput] = []
+        display_positions: dict[str, int] = {}
+        pending_clear = False
+        execution_count = cell.execution_count
+        total_bytes = 0
+        truncated = False
+        deadline = time.monotonic() + cell_timeout
 
-                    if msg.get("parent_header", {}).get("msg_id") != msg_id:
-                        continue
+        def _apply_pending_clear() -> None:
+            nonlocal pending_clear, total_bytes
+            if pending_clear:
+                outputs.clear()
+                display_positions.clear()
+                total_bytes = 0
+                pending_clear = False
 
-                    msg_type = msg.get("msg_type", "")
-                    content = msg.get("content", {})
+        def _append_bounded(new_out: CellOutput, display_id: str | None = None) -> None:
+            nonlocal total_bytes, truncated
+            if truncated:
+                return
+            _apply_pending_clear()
 
-                    if msg_type == "execute_input":
-                        execution_count = content.get("execution_count", execution_count)
-                    elif msg_type == "status" and content.get("execution_state") == "idle":
-                        break
+            if new_out.output_type == "stream" and outputs:
+                last = outputs[-1]
+                if last.output_type == "stream" and last.name == new_out.name:
+                    merged_text = (last.text or "") + (new_out.text or "")
+                    added_bytes = len((new_out.text or "").encode("utf-8"))
+                    if total_bytes + added_bytes > max_output_bytes:
+                        budget = max(0, max_output_bytes - (total_bytes - len((last.text or "").encode("utf-8"))))
+                        outputs[-1] = CellOutput(
+                            output_type="stream",
+                            name=last.name,
+                            text=_truncate_utf8(merged_text, budget),
+                        )
+                        total_bytes = max_output_bytes
+                        truncated = True
                     else:
-                        mapped = _iopub_msg_to_output(msg_type, content)
-                        if mapped is not None:
-                            total_output_bytes += len(str(mapped).encode("utf-8"))
-                            if total_output_bytes > config.max_output_bytes:
-                                raise RuntimeError("Executed notebook exceeded max_output_bytes.")
-                            outputs.append(mapped)
+                        outputs[-1] = CellOutput(
+                            output_type="stream",
+                            name=last.name,
+                            text=merged_text,
+                        )
+                        total_bytes += added_bytes
+                    return
 
-                executed_cells.append(
-                    CodeCell(
-                        id=cell.id,
-                        index=cell.index,
-                        source=cell.source,
-                        execution_count=execution_count,
-                        outputs=tuple(outputs),
+            out_bytes = _estimate_output_bytes(new_out)
+            if total_bytes + out_bytes > max_output_bytes:
+                remaining = max(0, max_output_bytes - total_bytes)
+                outputs.append(_truncate_output(new_out, remaining))
+                total_bytes = max_output_bytes
+                truncated = True
+            else:
+                outputs.append(new_out)
+                total_bytes += out_bytes
+
+            if display_id:
+                display_positions[display_id] = len(outputs) - 1
+
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self.shutdown()
+                raise TimeoutError(f"Cell index {cell.index} exceeded cell_timeout ({cell_timeout}s).")
+
+            try:
+                msg = self._kc.get_iopub_msg(timeout=min(remaining, 0.5))
+            except Empty:
+                if not self._km.is_alive():
+                    self.shutdown()
+                    raise KernelExecutionError(
+                        f"Kernel died unexpectedly while executing cell index {cell.index}."
+                    )
+                continue
+
+            if msg.get("parent_header", {}).get("msg_id") != msg_id:
+                continue
+
+            msg_type = msg.get("msg_type", "")
+            content = msg.get("content", {})
+
+            if msg_type == "status" and content.get("execution_state") == "idle":
+                break
+            if msg_type == "execute_input":
+                execution_count = content.get("execution_count", execution_count)
+                continue
+            if msg_type == "clear_output":
+                if content.get("wait", False):
+                    pending_clear = True
+                else:
+                    outputs.clear()
+                    display_positions.clear()
+                    total_bytes = 0
+                    pending_clear = False
+                    truncated = False
+                continue
+            if msg_type == "stream":
+                _append_bounded(
+                    CellOutput(
+                        output_type="stream",
+                        name=content.get("name"),
+                        text=content.get("text", ""),
                     )
                 )
-        finally:
-            kc.stop_channels()
-            km.shutdown_kernel(now=True)
+            elif msg_type == "execute_result":
+                execution_count = content.get("execution_count", execution_count)
+                display_id = content.get("transient", {}).get("display_id")
+                _append_bounded(
+                    CellOutput(
+                        output_type="execute_result",
+                        data=dict(content.get("data", {})),
+                    ),
+                    display_id=display_id,
+                )
+            elif msg_type == "display_data":
+                display_id = content.get("transient", {}).get("display_id")
+                _append_bounded(
+                    CellOutput(
+                        output_type="display_data",
+                        data=dict(content.get("data", {})),
+                    ),
+                    display_id=display_id,
+                )
+            elif msg_type == "update_display_data":
+                display_id = content.get("transient", {}).get("display_id")
+                if display_id and display_id in display_positions and not truncated:
+                    pos = display_positions[display_id]
+                    existing = outputs[pos]
+                    old_bytes = _estimate_output_bytes(existing)
+                    updated = CellOutput(
+                        output_type=existing.output_type,
+                        data=dict(content.get("data", {})),
+                    )
+                    new_bytes = _estimate_output_bytes(updated)
+                    if total_bytes - old_bytes + new_bytes > max_output_bytes:
+                        budget = max(0, max_output_bytes - (total_bytes - old_bytes))
+                        outputs[pos] = _truncate_output(updated, budget)
+                        total_bytes = max_output_bytes
+                        truncated = True
+                    else:
+                        outputs[pos] = updated
+                        total_bytes = total_bytes - old_bytes + new_bytes
+            elif msg_type == "error":
+                _append_bounded(
+                    CellOutput(
+                        output_type="error",
+                        ename=content.get("ename"),
+                        evalue=content.get("evalue"),
+                        traceback=tuple(content.get("traceback", ())),
+                    )
+                )
 
-        return NotebookDoc(
-            path=notebook.path,
-            cells=tuple(executed_cells),
-            metadata=notebook.metadata,
-            nbformat=notebook.nbformat,
-            nbformat_minor=notebook.nbformat_minor,
-            sha256=notebook.sha256,
+        return CodeCell(
+            id=cell.id,
+            index=cell.index,
+            source=cell.source,
+            execution_count=execution_count,
+            outputs=tuple(outputs),
         )
+
+    def shutdown(self) -> None:
+        """Stop channels, kill kernel process tree recursively, and clean up manager."""
+        kc = self._kc
+        km = self._km
+        pid = self._kernel_pid
+
+        self._kc = None
+        self._km = None
+        self._kernel_pid = None
+
+        if kc is not None:
+            try:
+                kc.stop_channels()
+            except Exception:  # noqa: BLE001
+                pass
+
+        if pid is not None:
+            _kill_process_tree(pid)
+
+        if km is not None:
+            try:
+                if km.is_alive():
+                    km.shutdown_kernel(now=True)
+                else:
+                    km.cleanup_resources()
+            except Exception:  # noqa: BLE001
+                pass
+
+    @staticmethod
+    def _extract_pid(km: KernelManager) -> int | None:
+        provisioner = getattr(km, "provisioner", None)
+        process = getattr(provisioner, "process", None) if provisioner is not None else None
+        pid = getattr(process, "pid", None) if process is not None else None
+        return int(pid) if isinstance(pid, int) else None
