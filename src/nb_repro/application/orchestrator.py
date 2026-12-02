@@ -14,8 +14,8 @@ from nb_repro.domain.models import (
 )
 from nb_repro.domain.ports import (
     EnvironmentPort,
+    FileSystemPort,
     KernelExecutorPort,
-    NotebookRepositoryPort,
 )
 
 
@@ -24,29 +24,34 @@ class ReproducibilityOrchestrator:
 
     def __init__(
         self,
-        notebook_repo: NotebookRepositoryPort,
+        fs_port: FileSystemPort,
         env_port: EnvironmentPort,
         kernel_executor: KernelExecutorPort,
     ) -> None:
-        self._notebook_repo = notebook_repo
+        self._fs_port = fs_port
         self._env_port = env_port
         self._kernel_executor = kernel_executor
+
+    def _persist_if_requested(self, report: DocumentReport, output_dir: str | None) -> None:
+        if output_dir is not None:
+            self._fs_port.write_report(report, output_dir)
 
     def verify_notebook(
         self,
         notebook_path: str,
         config: RuntimeConfig,
         safety_confirmed: bool = False,
+        output_dir: str | None = None,
     ) -> DocumentReport:
         """Execute pre-validation and reproducibility verification for a notebook."""
-        initial_sha256 = self._notebook_repo.compute_sha256(notebook_path)
-        doc = self._notebook_repo.load(notebook_path)
+        initial_sha256 = self._fs_port.compute_file_sha256(notebook_path)
+        doc = self._fs_port.read_notebook(notebook_path)
         host_version = self._env_port.get_host_python_version()
         validation = validate_notebook(doc, host_version=host_version)
 
         if not validation.is_valid:
-            final_sha256 = self._notebook_repo.compute_sha256(notebook_path)
-            return DocumentReport(
+            final_sha256 = self._fs_port.compute_file_sha256(notebook_path)
+            report = DocumentReport(
                 document_path=notebook_path,
                 safety_confirmed=safety_confirmed,
                 initial_sha256=initial_sha256,
@@ -62,10 +67,12 @@ class ReproducibilityOrchestrator:
                 cycles=(),
                 notes=(validation.detail,) if validation.detail else (),
             )
+            self._persist_if_requested(report, output_dir)
+            return report
 
         if not safety_confirmed:
-            final_sha256 = self._notebook_repo.compute_sha256(notebook_path)
-            return DocumentReport(
+            final_sha256 = self._fs_port.compute_file_sha256(notebook_path)
+            report = DocumentReport(
                 document_path=notebook_path,
                 safety_confirmed=False,
                 initial_sha256=initial_sha256,
@@ -74,6 +81,8 @@ class ReproducibilityOrchestrator:
                 total_cells=len(doc.cells),
                 notes=("Execution aborted: explicit safety confirmation is required.",),
             )
+            self._persist_if_requested(report, output_dir)
+            return report
 
         cycles: list[CycleRecord] = []
         last_comparison = None
@@ -132,11 +141,11 @@ class ReproducibilityOrchestrator:
             if comparison.exact_match:
                 break
 
-        final_sha256 = self._notebook_repo.compute_sha256(notebook_path)
+        final_sha256 = self._fs_port.compute_file_sha256(notebook_path)
 
         if last_comparison is None:
             last_status = cycles[-1].status if cycles else ExecutionStatus.FAILED
-            return DocumentReport(
+            report = DocumentReport(
                 document_path=notebook_path,
                 safety_confirmed=safety_confirmed,
                 initial_sha256=initial_sha256,
@@ -149,6 +158,8 @@ class ReproducibilityOrchestrator:
                 cycles=tuple(cycles),
                 notes=("All execution cycles failed or timed out.",),
             )
+            self._persist_if_requested(report, output_dir)
+            return report
 
         final_status = (
             ExecutionStatus.MATCHED
@@ -160,7 +171,7 @@ class ReproducibilityOrchestrator:
             )
         )
 
-        return DocumentReport(
+        report = DocumentReport(
             document_path=notebook_path,
             safety_confirmed=safety_confirmed,
             initial_sha256=initial_sha256,
@@ -174,3 +185,5 @@ class ReproducibilityOrchestrator:
             exact_match=last_comparison.exact_match,
             cycles=tuple(cycles),
         )
+        self._persist_if_requested(report, output_dir)
+        return report

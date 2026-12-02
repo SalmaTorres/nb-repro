@@ -18,24 +18,54 @@ class ReproducibilityUseCase(Protocol):
         notebook_path: str,
         config: RuntimeConfig,
         safety_confirmed: bool = False,
+        output_dir: str | None = None,
     ) -> DocumentReport:
-        """Verify reproducibility of the notebook at notebook_path."""
+        """Verify reproducibility of the target notebook or directory."""
         ...
 
 
-class NotebookRepositoryPort(Protocol):
-    """Secondary port for loading notebooks, hashing files, and persisting reports."""
+class FileSystemPort(Protocol):
+    """Secondary port for deterministic manifests, isolated copies, notebook I/O, and cleanup."""
 
-    def load(self, path: str) -> NotebookDoc:
-        """Load and parse a notebook document into domain models."""
+    def compute_file_sha256(self, path: str) -> str:
+        """Compute the SHA-256 hex digest of a single file."""
         ...
 
-    def compute_sha256(self, path: str) -> str:
-        """Compute the SHA-256 hex digest of a notebook file."""
+    def compute_directory_manifest(self, directory: str) -> dict[str, str]:
+        """Compute a deterministic mapping of relative POSIX paths to SHA-256 hex digests."""
         ...
 
-    def save_report(self, report: DocumentReport, destination: str) -> None:
-        """Persist a DocumentReport to a destination."""
+    def compute_directory_sha256(self, directory: str) -> str:
+        """Compute a deterministic SHA-256 hex digest over relative paths and file contents."""
+        ...
+
+    def validate_workdir_size(self, directory: str, max_workdir_bytes: int) -> int:
+        """Validate that directory size does not exceed max_workdir_bytes and return byte count."""
+        ...
+
+    def create_isolated_copy(self, source_dir: str, dest_dir: str | None = None) -> str:
+        """Copy source_dir excluding VCS/env/cache directories and return isolated copy path."""
+        ...
+
+    def read_notebook(self, path: str) -> NotebookDoc:
+        """Read an .ipynb file and convert it into an immutable domain NotebookDoc."""
+        ...
+
+    def write_notebook(self, notebook: NotebookDoc, path: str) -> None:
+        """Serialize a domain NotebookDoc to an .ipynb file."""
+        ...
+
+    def write_report(
+        self,
+        report: DocumentReport,
+        output_dir: str,
+        filename: str = "report.json",
+    ) -> str:
+        """Persist a DocumentReport as JSON inside output_dir and return the output file path."""
+        ...
+
+    def cleanup_temp_dir(self, path: str, delete_retries: int = 3) -> bool:
+        """Remove a temporary directory with bounded retries on transient OS errors."""
         ...
 
 

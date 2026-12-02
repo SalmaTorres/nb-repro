@@ -1,0 +1,377 @@
+"""Unit tests for FsAdapter (FileSystemPort) and Typer CLI (primary adapter)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import nbformat
+import pytest
+from typer.testing import CliRunner
+
+from nb_repro.adapters.primary import cli
+from nb_repro.adapters.secondary.fs_adapter import FsAdapter
+from nb_repro.domain.models import (
+    CellOutput,
+    CodeCell,
+    DocumentReport,
+    ExecutionStatus,
+    NotebookDoc,
+    NotebookReadError,
+    RuntimeConfig,
+    SkipReason,
+    WorkdirLimitError,
+)
+from nb_repro.domain.ports import FileSystemPort
+
+
+class TestFsAdapter:
+    """Verify deterministic SHA-256 manifests, exclusions, nbformat boundary, and cleanup."""
+
+    def test_implements_filesystem_port_and_hashes_deterministically(self, tmp_path: Path) -> None:
+        adapter = FsAdapter()
+        assert isinstance(adapter, object)
+        # Structural Protocol check via attribute usage
+        port: FileSystemPort = adapter
+
+        project = tmp_path / "project"
+        (project / "sub").mkdir(parents=True)
+        (project / "a.txt").write_text("alpha", encoding="utf-8")
+        (project / "sub" / "b.txt").write_text("beta", encoding="utf-8")
+
+        manifest_1 = port.compute_directory_manifest(str(project))
+        manifest_2 = port.compute_directory_manifest(str(project))
+        hash_1 = port.compute_directory_sha256(str(project))
+        hash_2 = port.compute_directory_sha256(str(project))
+
+        assert list(manifest_1.keys()) == ["a.txt", "sub/b.txt"]
+        assert manifest_1 == manifest_2
+        assert hash_1 == hash_2
+
+        # Modifying content alters SHA-256
+        (project / "sub" / "b.txt").write_text("beta-modified", encoding="utf-8")
+        hash_modified = port.compute_directory_sha256(str(project))
+        assert hash_modified != hash_1
+
+        # Renaming a file with identical content alters relative path -> alters SHA-256
+        (project / "sub" / "c.txt").write_text("beta-modified", encoding="utf-8")
+        (project / "sub" / "b.txt").unlink()
+        hash_renamed = port.compute_directory_sha256(str(project))
+        assert hash_renamed != hash_modified
+
+    def test_validate_workdir_size_respects_limit(self, tmp_path: Path) -> None:
+        adapter = FsAdapter()
+        project = tmp_path / "proj"
+        project.mkdir()
+        (project / "data.bin").write_bytes(b"x" * 100)
+        # Excluded .venv should not count toward limit
+        (project / ".venv").mkdir()
+        (project / ".venv" / "heavy.bin").write_bytes(b"y" * 500)
+
+        assert adapter.validate_workdir_size(str(project), max_workdir_bytes=100) == 100
+        with pytest.raises(WorkdirLimitError):
+            adapter.validate_workdir_size(str(project), max_workdir_bytes=99)
+
+    def test_isolated_copy_excludes_special_dirs_and_preserves_original(
+        self, tmp_path: Path
+    ) -> None:
+        adapter = FsAdapter()
+        src = tmp_path / "src_repo"
+        src.mkdir()
+        (src / "nb.ipynb").write_text("{}", encoding="utf-8")
+        (src / "pkg").mkdir()
+        (src / "pkg" / "helper.py").write_text("x = 1\n", encoding="utf-8")
+
+        for excluded in (".git", ".venv", "venv", "__pycache__", ".ipynb_checkpoints"):
+            d = src / excluded
+            d.mkdir()
+            (d / "ignored.txt").write_text("ignore", encoding="utf-8")
+        nested_cache = src / "pkg" / "__pycache__"
+        nested_cache.mkdir()
+        (nested_cache / "helper.cpython-312.pyc").write_bytes(b"pyc")
+
+        before_sha = adapter.compute_directory_sha256(str(src))
+        isolated = Path(adapter.create_isolated_copy(str(src)))
+
+        try:
+            assert (isolated / "nb.ipynb").is_file()
+            assert (isolated / "pkg" / "helper.py").is_file()
+            for excluded in (".git", ".venv", "venv", "__pycache__", ".ipynb_checkpoints"):
+                assert not (isolated / excluded).exists()
+            assert not (isolated / "pkg" / "__pycache__").exists()
+            assert adapter.compute_directory_sha256(str(src)) == before_sha
+        finally:
+            assert adapter.cleanup_temp_dir(str(isolated), delete_retries=2) is True
+            assert not isolated.exists()
+
+    def test_cleanup_temp_dir_retries_transient_oserror(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter = FsAdapter()
+        target = tmp_path / "temp_work"
+        target.mkdir()
+        (target / "file.txt").write_text("hi", encoding="utf-8")
+
+        attempts = {"count": 0}
+        real_rmtree = __import__("shutil").rmtree
+
+        def flaky_rmtree(path: Path, **kwargs: object) -> None:
+            attempts["count"] += 1
+            if attempts["count"] < 2:
+                raise PermissionError("locked")
+            real_rmtree(path, **kwargs)
+
+        monkeypatch.setattr("nb_repro.adapters.secondary.fs_adapter.shutil.rmtree", flaky_rmtree)
+        monkeypatch.setattr("nb_repro.adapters.secondary.fs_adapter.time.sleep", lambda _s: None)
+
+        assert adapter.cleanup_temp_dir(str(target), delete_retries=2) is True
+        assert attempts["count"] == 2
+        assert not target.exists()
+
+    def test_read_and_write_valid_notebook_strips_nbformat_types(self, tmp_path: Path) -> None:
+        adapter = FsAdapter()
+        nb_path = tmp_path / "valid.ipynb"
+
+        nb = nbformat.v4.new_notebook(
+            cells=[
+                nbformat.v4.new_markdown_cell("# Title"),
+                nbformat.v4.new_code_cell(
+                    source="print('hi')\n2 + 2",
+                    id="cell-1",
+                    execution_count=1,
+                    outputs=[
+                        nbformat.v4.new_output("stream", name="stdout", text="hi\n"),
+                        nbformat.v4.new_output("execute_result", data={"text/plain": "4"}),
+                    ],
+                ),
+            ],
+            metadata={
+                "kernelspec": {
+                    "name": "python3",
+                    "language": "python",
+                    "display_name": "Python 3",
+                },
+                "language_info": {"name": "python", "version": "3.12.0"},
+            },
+        )
+        nbformat.write(nb, nb_path)
+
+        doc = adapter.read_notebook(str(nb_path))
+        assert isinstance(doc, NotebookDoc)
+        assert len(doc.cells) == 1
+        assert doc.cells[0].id == "cell-1"
+        assert doc.cells[0].index == 1
+        assert len(doc.cells[0].outputs) == 2
+        assert not isinstance(doc.metadata, nbformat.NotebookNode)
+        assert not isinstance(doc.language_info, nbformat.NotebookNode)
+        assert not isinstance(doc.cells[0].outputs[1].data, nbformat.NotebookNode)
+
+        out_path = tmp_path / "written.ipynb"
+        adapter.write_notebook(
+            NotebookDoc(
+                cells=(
+                    CodeCell(
+                        id="cell-1",
+                        index=0,
+                        source="print('hi')\n2 + 2",
+                        execution_count=1,
+                        outputs=(
+                            CellOutput(output_type="stream", name="stdout", text="hi\n"),
+                            CellOutput(output_type="execute_result", data={"text/plain": "4"}),
+                        ),
+                    ),
+                ),
+                metadata={"language_info": {"name": "python", "version": "3.12.0"}},
+            ),
+            str(out_path),
+        )
+        reloaded = adapter.read_notebook(str(out_path))
+        assert reloaded.cells[0].source == "print('hi')\n2 + 2"
+        assert reloaded.cells[0].outputs[0].text == "hi\n"
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "{not valid json",
+            json.dumps({"metadata": {}, "nbformat": 4}),
+            json.dumps({"cells": "not-a-list", "metadata": {}, "nbformat": 4, "nbformat_minor": 5}),
+        ],
+    )
+    def test_read_corrupt_notebook_raises_domain_error(
+        self, tmp_path: Path, content: str
+    ) -> None:
+        adapter = FsAdapter()
+        bad_nb = tmp_path / "corrupt.ipynb"
+        bad_nb.write_text(content, encoding="utf-8")
+
+        with pytest.raises(NotebookReadError):
+            adapter.read_notebook(str(bad_nb))
+
+    def test_write_report_creates_json_in_output_dir(self, tmp_path: Path) -> None:
+        adapter = FsAdapter()
+        out_dir = tmp_path / "reports"
+        report = DocumentReport(
+            document_path="demo.ipynb",
+            safety_confirmed=True,
+            initial_sha256="aaa",
+            final_sha256="aaa",
+            final_status=ExecutionStatus.MATCHED,
+            total_cells=1,
+            matched_cells=1,
+            match_rate=1.0,
+            exact_match=True,
+        )
+        written_path = Path(adapter.write_report(report, str(out_dir), filename="res.json"))
+        assert written_path.is_file()
+        parsed = json.loads(written_path.read_text(encoding="utf-8"))
+        assert parsed["final_status"] == "matched"
+        assert parsed["exact_match"] is True
+
+
+class TestCliPrimaryAdapter:
+    """Verify CLI warnings, confirmation flow, primary-port delegation, and exit codes."""
+
+    @staticmethod
+    def _make_report(
+        status: ExecutionStatus,
+        *,
+        exact_match: bool = False,
+        skip_reason: SkipReason | None = None,
+    ) -> DocumentReport:
+        return DocumentReport(
+            document_path="nb.ipynb",
+            safety_confirmed=True,
+            initial_sha256="hash",
+            final_sha256="hash",
+            final_status=status,
+            skip_reason=skip_reason,
+            total_cells=1,
+            matched_cells=1 if exact_match else 0,
+            mismatched_cells=0 if exact_match else 1,
+            match_rate=1.0 if exact_match else 0.0,
+            exact_match=exact_match,
+        )
+
+    def test_cli_yes_success_returns_0_and_prints_safety_warning(self, tmp_path: Path) -> None:
+        nb_file = tmp_path / "demo.ipynb"
+        nb_file.write_text("{}", encoding="utf-8")
+        out_dir = tmp_path / "out"
+
+        mock_use_case = MagicMock()
+        mock_use_case.verify_notebook.return_value = self._make_report(
+            ExecutionStatus.MATCHED,
+            exact_match=True,
+        )
+
+        runner = CliRunner()
+        app = cli.create_app(use_case_factory=lambda: mock_use_case)
+        result = runner.invoke(app, [str(nb_file), "--output-dir", str(out_dir), "--yes"])
+
+        assert result.exit_code == 0
+        assert "permisos del usuario" in result.output.lower()
+        assert "no aíslan la red" in result.output.lower()
+        mock_use_case.verify_notebook.assert_called_once()
+        kwargs = mock_use_case.verify_notebook.call_args.kwargs
+        assert kwargs["notebook_path"] == str(nb_file)
+        assert kwargs["output_dir"] == str(out_dir)
+        assert kwargs["safety_confirmed"] is True
+        assert isinstance(kwargs["config"], RuntimeConfig)
+
+    def test_cli_interactive_confirmation_accepted_and_declined(self, tmp_path: Path) -> None:
+        nb_file = tmp_path / "demo.ipynb"
+        nb_file.write_text("{}", encoding="utf-8")
+
+        mock_use_case = MagicMock()
+        mock_use_case.verify_notebook.return_value = self._make_report(
+            ExecutionStatus.MATCHED,
+            exact_match=True,
+        )
+
+        runner = CliRunner()
+        app = cli.create_app(use_case_factory=lambda: mock_use_case)
+
+        declined = runner.invoke(app, [str(nb_file)], input="n\n")
+        assert declined.exit_code == 2
+        mock_use_case.verify_notebook.assert_not_called()
+
+        accepted = runner.invoke(app, [str(nb_file)], input="y\n")
+        assert accepted.exit_code == 0
+        mock_use_case.verify_notebook.assert_called_once()
+
+    @pytest.mark.parametrize(
+        ("status", "skip_reason"),
+        [
+            (ExecutionStatus.SKIPPED, SkipReason.NON_PYTHON_LANGUAGE),
+            (ExecutionStatus.MISMATCHED, None),
+            (ExecutionStatus.FAILED, None),
+            (ExecutionStatus.TIMEOUT, None),
+        ],
+    )
+    def test_cli_skipped_or_unresolved_returns_1(
+        self,
+        tmp_path: Path,
+        status: ExecutionStatus,
+        skip_reason: SkipReason | None,
+    ) -> None:
+        nb_file = tmp_path / "demo.ipynb"
+        nb_file.write_text("{}", encoding="utf-8")
+
+        mock_use_case = MagicMock()
+        mock_use_case.verify_notebook.return_value = self._make_report(
+            status,
+            exact_match=False,
+            skip_reason=skip_reason,
+        )
+
+        runner = CliRunner()
+        app = cli.create_app(use_case_factory=lambda: mock_use_case)
+        result = runner.invoke(app, [str(nb_file), "--yes"])
+
+        assert result.exit_code == 1
+
+    def test_cli_argument_errors_return_2(self, tmp_path: Path) -> None:
+        runner = CliRunner()
+        mock_use_case = MagicMock()
+        app = cli.create_app(use_case_factory=lambda: mock_use_case)
+
+        missing = runner.invoke(app, [str(tmp_path / "missing.ipynb"), "--yes"])
+        assert missing.exit_code == 2
+
+        bad_ext = tmp_path / "notes.txt"
+        bad_ext.write_text("hi", encoding="utf-8")
+        wrong_ext = runner.invoke(app, [str(bad_ext), "--yes"])
+        assert wrong_ext.exit_code == 2
+
+        nb_file = tmp_path / "demo.ipynb"
+        nb_file.write_text("{}", encoding="utf-8")
+        bad_cfg = runner.invoke(app, [str(nb_file), "--cell-timeout", "-5", "--yes"])
+        assert bad_cfg.exit_code == 2
+
+        mock_use_case.verify_notebook.assert_not_called()
+
+    def test_cli_internal_error_returns_3(self, tmp_path: Path) -> None:
+        nb_file = tmp_path / "demo.ipynb"
+        nb_file.write_text("{}", encoding="utf-8")
+
+        mock_use_case = MagicMock()
+        mock_use_case.verify_notebook.side_effect = RuntimeError("boom")
+
+        runner = CliRunner()
+        app = cli.create_app(use_case_factory=lambda: mock_use_case)
+        result = runner.invoke(app, [str(nb_file), "--yes"])
+
+        assert result.exit_code == 3
+
+    def test_cli_keyboard_interrupt_returns_130(self, tmp_path: Path) -> None:
+        nb_file = tmp_path / "demo.ipynb"
+        nb_file.write_text("{}", encoding="utf-8")
+
+        mock_use_case = MagicMock()
+        mock_use_case.verify_notebook.side_effect = KeyboardInterrupt()
+
+        runner = CliRunner()
+        app = cli.create_app(use_case_factory=lambda: mock_use_case)
+        result = runner.invoke(app, [str(nb_file), "--yes"])
+
+        assert result.exit_code == 130

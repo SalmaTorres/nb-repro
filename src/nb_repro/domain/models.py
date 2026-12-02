@@ -57,6 +57,14 @@ class MatchMethod(StrEnum):
     UNMATCHED = "unmatched"
 
 
+class NotebookReadError(ValueError):
+    """Raised when a notebook file cannot be read or fails schema validation."""
+
+
+class WorkdirLimitError(ValueError):
+    """Raised when a directory exceeds the configured max_workdir_bytes limit."""
+
+
 @dataclass(frozen=True, slots=True)
 class CellOutput:
     """Immutable representation of a Jupyter code cell output."""
