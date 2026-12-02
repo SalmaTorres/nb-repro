@@ -14,9 +14,12 @@ from nb_repro.adapters.primary import cli
 from nb_repro.adapters.secondary.fs_adapter import FsAdapter
 from nb_repro.domain.models import (
     CellOutput,
+    CellResult,
     CodeCell,
+    CycleRecord,
     DocumentReport,
     ExecutionStatus,
+    MatchMethod,
     NotebookDoc,
     NotebookReadError,
     RuntimeConfig,
@@ -211,6 +214,23 @@ class TestFsAdapter:
     def test_write_report_creates_json_in_output_dir(self, tmp_path: Path) -> None:
         adapter = FsAdapter()
         out_dir = tmp_path / "reports"
+        out = CellOutput(output_type="execute_result", data={"text/plain": "42"})
+        cell_res = CellResult(
+            cell_id="c1",
+            index=0,
+            status=ExecutionStatus.MATCHED,
+            matched=True,
+            match_method=MatchMethod.BY_ID,
+            original_outputs=(out,),
+            executed_outputs=(out,),
+        )
+        cycle = CycleRecord(
+            cycle_number=1,
+            status=ExecutionStatus.MATCHED,
+            cell_results=(cell_res,),
+            matched_cells=1,
+            total_cells=1,
+        )
         report = DocumentReport(
             document_path="demo.ipynb",
             safety_confirmed=True,
@@ -221,12 +241,16 @@ class TestFsAdapter:
             matched_cells=1,
             match_rate=1.0,
             exact_match=True,
+            cycles=(cycle,),
         )
         written_path = Path(adapter.write_report(report, str(out_dir), filename="res.json"))
         assert written_path.is_file()
         parsed = json.loads(written_path.read_text(encoding="utf-8"))
         assert parsed["final_status"] == "matched"
         assert parsed["exact_match"] is True
+        assert parsed["cycles"][0]["cell_results"][0]["executed_outputs"][0]["data"] == {
+            "text/plain": "42"
+        }
 
 
 class TestCliPrimaryAdapter:

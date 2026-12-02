@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 from nb_repro.domain.comparator import ComparisonResult, compare_notebooks
@@ -21,6 +22,10 @@ from nb_repro.domain.ports import (
     FileSystemPort,
     KernelPort,
 )
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(UTC).isoformat()
 
 
 class ReproducibilityOrchestrator:
@@ -48,6 +53,7 @@ class ReproducibilityOrchestrator:
         output_dir: str | None = None,
     ) -> DocumentReport:
         """Execute the Increment 1 reproducibility verification state machine."""
+        doc_started_at = _utc_now_iso()
         source_dir = str(Path(notebook_path).parent)
         doc = self._fs_port.read_notebook(notebook_path)
         host_version = self._env_port.get_host_python_version()
@@ -71,6 +77,8 @@ class ReproducibilityOrchestrator:
                 exact_match=False,
                 cycles=(),
                 notes=(validation.detail,) if validation.detail else (),
+                started_at=doc_started_at,
+                finished_at=_utc_now_iso(),
             )
             self._emit_report(report, output_dir)
             return report
@@ -85,6 +93,8 @@ class ReproducibilityOrchestrator:
                 final_status=ExecutionStatus.ABORTED,
                 total_cells=len(doc.cells),
                 notes=("Execution aborted: explicit safety confirmation is required.",),
+                started_at=doc_started_at,
+                finished_at=_utc_now_iso(),
             )
             self._emit_report(report, output_dir)
             return report
@@ -117,7 +127,9 @@ class ReproducibilityOrchestrator:
                     )
 
                 clean_env = self._env_port.build_clean_env(venv_dir, workdir)
+                cycle_started_at = _utc_now_iso()
                 started = time.monotonic()
+                should_retry_after_cleanup = False
 
                 try:
                     self._kernel_port.start(
@@ -152,13 +164,23 @@ class ReproducibilityOrchestrator:
                     comparison = compare_notebooks(doc, executed_doc)
                     last_comparison = comparison
                     duration = time.monotonic() - started
+                    cycle_finished_at = _utc_now_iso()
 
                     if comparison.exact_match:
                         cycle_status = ExecutionStatus.MATCHED
+                        cycle_err = None
                     elif comparison.failed_cells > 0:
                         cycle_status = ExecutionStatus.FAILED
+                        failed_msgs = [
+                            r.error_message
+                            for r in comparison.cell_results
+                            if r.status is ExecutionStatus.FAILED and r.error_message
+                        ]
+                        cycle_err = "; ".join(failed_msgs) if failed_msgs else None
+                        should_retry_after_cleanup = attempt < max_cycles
                     else:
                         cycle_status = ExecutionStatus.MISMATCHED
+                        cycle_err = None
 
                     cycles.append(
                         CycleRecord(
@@ -168,9 +190,13 @@ class ReproducibilityOrchestrator:
                             matched_cells=comparison.matched_cells,
                             total_cells=comparison.total_cells,
                             duration_seconds=duration,
+                            error_message=cycle_err,
+                            started_at=cycle_started_at,
+                            finished_at=cycle_finished_at,
                         )
                     )
-                    break
+                    if not should_retry_after_cleanup:
+                        break
 
                 except TimeoutError as exc:
                     duration = time.monotonic() - started
@@ -181,6 +207,8 @@ class ReproducibilityOrchestrator:
                             total_cells=len(doc.cells),
                             duration_seconds=duration,
                             error_message=str(exc),
+                            started_at=cycle_started_at,
+                            finished_at=_utc_now_iso(),
                         )
                     )
                 except KernelExecutionError as exc:
@@ -192,6 +220,8 @@ class ReproducibilityOrchestrator:
                             total_cells=len(doc.cells),
                             duration_seconds=duration,
                             error_message=str(exc),
+                            started_at=cycle_started_at,
+                            finished_at=_utc_now_iso(),
                         )
                     )
                 finally:
@@ -245,6 +275,8 @@ class ReproducibilityOrchestrator:
                 exact_match=False,
                 cycles=tuple(cycles),
                 notes=tuple(notes),
+                started_at=doc_started_at,
+                finished_at=_utc_now_iso(),
             )
             self._emit_report(report, output_dir)
             return report
@@ -276,6 +308,8 @@ class ReproducibilityOrchestrator:
             exact_match=exact_match,
             cycles=tuple(cycles),
             notes=tuple(notes),
+            started_at=doc_started_at,
+            finished_at=_utc_now_iso(),
         )
         self._emit_report(report, output_dir)
         return report

@@ -214,6 +214,8 @@ class CycleRecord:
     total_cells: int = 0
     duration_seconds: float = 0.0
     error_message: str | None = None
+    started_at: str = ""
+    finished_at: str = ""
 
     def __post_init__(self) -> None:
         if self.cycle_number < 1:
@@ -246,6 +248,8 @@ class DocumentReport:
     exact_match: bool = False
     cycles: tuple[CycleRecord, ...] = ()
     notes: tuple[str, ...] = ()
+    started_at: str = ""
+    finished_at: str = ""
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.match_rate <= 1.0:

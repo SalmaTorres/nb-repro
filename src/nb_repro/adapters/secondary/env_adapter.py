@@ -143,7 +143,21 @@ class LocalEnvironmentAdapter:
         if self._has_ipykernel(str(venv_python)):
             return str(venv_python)
 
-        # Try offline cached wheel installation first
+        # If base interpreter already has ipykernel, bridge its site-packages first (fast offline path)
+        if self._has_ipykernel(base_exe):
+            base_paths = self._get_base_site_paths(base_exe)
+            if base_paths:
+                py_ver = _probe_python_version(str(venv_python)) or self.get_host_python_version()
+                sp_dir = _venv_site_packages(venv_path, py_ver)
+                sp_dir.mkdir(parents=True, exist_ok=True)
+                (sp_dir / "_nb_repro_kernel.pth").write_text(
+                    "\n".join(base_paths) + "\n",
+                    encoding="utf-8",
+                )
+                if self._has_ipykernel(str(venv_python)):
+                    return str(venv_python)
+
+        # Try offline cached wheel installation, then online pip
         subprocess.run(
             [str(venv_python), "-m", "pip", "install", "--no-index", "--quiet", "ipykernel"],
             capture_output=True,
@@ -153,20 +167,6 @@ class LocalEnvironmentAdapter:
         if self._has_ipykernel(str(venv_python)):
             return str(venv_python)
 
-        # Fallback: bridge host/user site-packages containing ipykernel when offline
-        base_paths = self._get_base_site_paths(base_exe)
-        if base_paths:
-            py_ver = _probe_python_version(str(venv_python)) or self.get_host_python_version()
-            sp_dir = _venv_site_packages(venv_path, py_ver)
-            sp_dir.mkdir(parents=True, exist_ok=True)
-            (sp_dir / "_nb_repro_kernel.pth").write_text(
-                "\n".join(base_paths) + "\n",
-                encoding="utf-8",
-            )
-            if self._has_ipykernel(str(venv_python)):
-                return str(venv_python)
-
-        # Final fallback: standard pip install
         subprocess.run(
             [str(venv_python), "-m", "pip", "install", "--quiet", "ipykernel"],
             capture_output=True,

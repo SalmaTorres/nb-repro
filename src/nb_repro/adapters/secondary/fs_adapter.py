@@ -10,7 +10,7 @@ import stat
 import tempfile
 import time
 from collections.abc import Mapping
-from dataclasses import asdict
+from dataclasses import fields, is_dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -35,6 +35,11 @@ EXCLUDED_DIRS: frozenset[str] = frozenset(
 
 
 def _to_json_compatible(value: Any) -> Any:
+    if is_dataclass(value) and not isinstance(value, type):
+        return {
+            field_info.name: _to_json_compatible(getattr(value, field_info.name))
+            for field_info in fields(value)
+        }
     if isinstance(value, StrEnum):
         return value.value
     if isinstance(value, Mapping):
@@ -311,7 +316,7 @@ class FsAdapter:
         out_dir = Path(output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
         dest_path = out_dir / filename
-        payload = _to_json_compatible(asdict(report))
+        payload = _to_json_compatible(report)
         dest_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
         return str(dest_path)
 
