@@ -1,0 +1,212 @@
+"""Pure domain exact output comparator for notebook reproducibility.
+
+Pairs original and executed cells by cell id first, falling back to (index, source),
+and performs exact field-by-field comparison of CellOutput sequences.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict, deque
+from dataclasses import dataclass
+
+from nb_repro.domain.models import (
+    CellOutput,
+    CellResult,
+    CodeCell,
+    ExecutionStatus,
+    MatchMethod,
+    NotebookDoc,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ComparisonResult:
+    """Aggregated result of comparing an original notebook against an executed one."""
+
+    cell_results: tuple[CellResult, ...]
+    total_cells: int
+    matched_cells: int
+    mismatched_cells: int
+    failed_cells: int
+    match_rate: float
+    exact_match: bool
+    unmatched_executed_indices: tuple[int, ...] = ()
+
+
+def _outputs_equal(expected: CellOutput, actual: CellOutput) -> tuple[bool, str | None]:
+    if expected.output_type != actual.output_type:
+        return False, (
+            f"output_type mismatch: expected {expected.output_type!r}, "
+            f"got {actual.output_type!r}"
+        )
+    if expected.name != actual.name:
+        return False, f"stream name mismatch: expected {expected.name!r}, got {actual.name!r}"
+    if expected.text != actual.text:
+        return False, "text output mismatch"
+    if expected.data != actual.data:
+        expected_keys = set(expected.data.keys())
+        actual_keys = set(actual.data.keys())
+        if expected_keys != actual_keys:
+            return False, (
+                f"data MIME keys mismatch: expected {sorted(expected_keys)}, "
+                f"got {sorted(actual_keys)}"
+            )
+        differing = sorted(k for k in expected_keys if expected.data[k] != actual.data[k])
+        return False, f"data content mismatch on MIME keys {differing}"
+    if expected.ename != actual.ename:
+        return False, f"ename mismatch: expected {expected.ename!r}, got {actual.ename!r}"
+    if expected.evalue != actual.evalue:
+        return False, f"evalue mismatch: expected {expected.evalue!r}, got {actual.evalue!r}"
+    if expected.traceback != actual.traceback:
+        return False, "traceback mismatch"
+    return True, None
+
+
+def _compare_cell_outputs(
+    original_outputs: tuple[CellOutput, ...],
+    executed_outputs: tuple[CellOutput, ...],
+) -> tuple[bool, str | None]:
+    if len(original_outputs) != len(executed_outputs):
+        return False, (
+            f"Output count mismatch: expected {len(original_outputs)}, "
+            f"got {len(executed_outputs)}"
+        )
+    for out_idx, (orig_out, exec_out) in enumerate(zip(original_outputs, executed_outputs)):
+        equal, reason = _outputs_equal(orig_out, exec_out)
+        if not equal:
+            return False, f"Output[{out_idx}] {reason}"
+    return True, None
+
+
+def _has_error_output(outputs: tuple[CellOutput, ...]) -> bool:
+    return any(output.output_type == "error" for output in outputs)
+
+
+def _pair_executed_cell(
+    orig_cell: CodeCell,
+    executed_cells: tuple[CodeCell, ...],
+    by_id: dict[str, deque[int]],
+    by_index_source: dict[tuple[int, str], deque[int]],
+    used_exec_positions: set[int],
+) -> tuple[CodeCell | None, MatchMethod]:
+    if orig_cell.id:
+        candidates = by_id.get(orig_cell.id)
+        if candidates:
+            while candidates:
+                pos = candidates.popleft()
+                if pos not in used_exec_positions:
+                    used_exec_positions.add(pos)
+                    return executed_cells[pos], MatchMethod.BY_ID
+
+    key = (orig_cell.index, orig_cell.source)
+    fallback_candidates = by_index_source.get(key)
+    if fallback_candidates:
+        while fallback_candidates:
+            pos = fallback_candidates.popleft()
+            if pos not in used_exec_positions:
+                used_exec_positions.add(pos)
+                return executed_cells[pos], MatchMethod.BY_INDEX_SOURCE
+
+    return None, MatchMethod.UNMATCHED
+
+
+def compare_notebooks(original: NotebookDoc, executed: NotebookDoc) -> ComparisonResult:
+    """Compare outputs of original and executed notebooks cell-by-cell."""
+    executed_cells = executed.cells
+    by_id: dict[str, deque[int]] = defaultdict(deque)
+    by_index_source: dict[tuple[int, str], deque[int]] = defaultdict(deque)
+
+    for pos, exec_cell in enumerate(executed_cells):
+        if exec_cell.id:
+            by_id[exec_cell.id].append(pos)
+        by_index_source[(exec_cell.index, exec_cell.source)].append(pos)
+
+    used_exec_positions: set[int] = set()
+    results: list[CellResult] = []
+    matched_count = 0
+    mismatched_count = 0
+    failed_count = 0
+
+    for orig_cell in original.cells:
+        exec_cell, method = _pair_executed_cell(
+            orig_cell=orig_cell,
+            executed_cells=executed_cells,
+            by_id=by_id,
+            by_index_source=by_index_source,
+            used_exec_positions=used_exec_positions,
+        )
+
+        if exec_cell is None:
+            mismatched_count += 1
+            results.append(
+                CellResult(
+                    cell_id=orig_cell.id,
+                    index=orig_cell.index,
+                    status=ExecutionStatus.MISMATCHED,
+                    matched=False,
+                    match_method=MatchMethod.UNMATCHED,
+                    original_outputs=orig_cell.outputs,
+                    executed_outputs=(),
+                    diff_summary="No matching executed cell found by id or (index, source).",
+                )
+            )
+            continue
+
+        outputs_match, diff_summary = _compare_cell_outputs(
+            orig_cell.outputs,
+            exec_cell.outputs,
+        )
+
+        if outputs_match:
+            matched_count += 1
+            status = ExecutionStatus.MATCHED
+            error_msg = None
+        elif _has_error_output(exec_cell.outputs) and not _has_error_output(orig_cell.outputs):
+            failed_count += 1
+            status = ExecutionStatus.FAILED
+            err_out = next(o for o in exec_cell.outputs if o.output_type == "error")
+            error_msg = f"{err_out.ename or 'Error'}: {err_out.evalue or ''}".strip(": ")
+        else:
+            mismatched_count += 1
+            status = ExecutionStatus.MISMATCHED
+            error_msg = None
+
+        results.append(
+            CellResult(
+                cell_id=orig_cell.id,
+                index=orig_cell.index,
+                status=status,
+                matched=outputs_match,
+                match_method=method,
+                original_outputs=orig_cell.outputs,
+                executed_outputs=exec_cell.outputs,
+                execution_count=exec_cell.execution_count,
+                error_message=error_msg,
+                diff_summary=diff_summary,
+            )
+        )
+
+    unmatched_exec = tuple(
+        executed_cells[pos].index
+        for pos in range(len(executed_cells))
+        if pos not in used_exec_positions
+    )
+
+    total = len(original.cells)
+    if total == 0:
+        match_rate = 1.0 if not unmatched_exec else 0.0
+    else:
+        match_rate = matched_count / total
+
+    exact_match = (matched_count == total) and (len(unmatched_exec) == 0)
+
+    return ComparisonResult(
+        cell_results=tuple(results),
+        total_cells=total,
+        matched_cells=matched_count,
+        mismatched_cells=mismatched_count,
+        failed_cells=failed_count,
+        match_rate=match_rate,
+        exact_match=exact_match,
+        unmatched_executed_indices=unmatched_exec,
+    )
