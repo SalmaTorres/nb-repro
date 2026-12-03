@@ -11,11 +11,11 @@ import subprocess
 import sys
 import venv
 from pathlib import Path
+from packaging.requirements import InvalidRequirement, Requirement
 
 from nb_repro.domain.models import KernelExecutionError
 
 _MIN_PYTHON = (3, 12)
-_DIST_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 
 
 def _normalize_dist_name(name: str) -> str:
@@ -408,34 +408,31 @@ class LocalEnvironmentAdapter:
         return proc.returncode == 0
 
     @staticmethod
-    def _iter_dist_requirements(dist: importlib_metadata.Distribution) -> list[str]:
-        reqs = dist.requires or []
-        names: list[str] = []
-        try:
-            from packaging.requirements import Requirement
-        except ImportError:
-            Requirement = None  # type: ignore[assignment]
+    def _iter_dist_requirements(
+        dist: importlib_metadata.Distribution,
+    ) -> list[Requirement]:
+        requirements = []
 
-        for raw_req in reqs:
-            if Requirement is not None:
-                try:
-                    req = Requirement(raw_req)
-                except Exception:  # noqa: BLE001
-                    continue
-                if req.marker is not None and not req.marker.evaluate():
-                    continue
-                names.append(_normalize_dist_name(req.name))
-            else:
-                if ";" in raw_req and "extra ==" in raw_req:
-                    continue
-                match = _DIST_NAME_RE.match(raw_req)
-                if match:
-                    names.append(_normalize_dist_name(match.group(1)))
-        return names
+        for raw_req in dist.requires or []:
+            try:
+                req = Requirement(raw_req)
+            except InvalidRequirement:
+                continue
 
-    def _provision_ipykernel_closure_from_host(self, target_site_packages: Path) -> bool:
-        """Copy only ipykernel and its transitive runtime dependencies into target site-packages."""
+            if req.marker is not None and not req.marker.evaluate():
+                continue
+
+            requirements.append(req)
+
+        return requirements
+
+    def _provision_ipykernel_closure_from_host(
+        self, target_site_packages: Path
+    ) -> bool:
+        """Copy ipykernel and its validated transitive runtime dependencies."""
+
         dist_by_name: dict[str, importlib_metadata.Distribution] = {}
+
         for dist in importlib_metadata.distributions():
             name = dist.metadata.get("Name")
             if name:
@@ -446,36 +443,69 @@ class LocalEnvironmentAdapter:
 
         queue = ["ipykernel"]
         visited: set[str] = set()
+        distributions_to_copy = []
+
+        # Phase 1: validate the complete dependency closure.
+        while queue:
+            current = queue.pop(0)
+
+            if current in visited:
+                continue
+
+            dist = dist_by_name.get(current)
+            if dist is None:
+                return False
+
+            visited.add(current)
+            distributions_to_copy.append(dist)
+
+            for requirement in self._iter_dist_requirements(dist):
+                dep_name = _normalize_dist_name(requirement.name)
+                dep_dist = dist_by_name.get(dep_name)
+
+                if dep_dist is None:
+                    return False
+
+                if not requirement.specifier.contains(
+                    dep_dist.version,
+                    prereleases=True,
+                ):
+                    return False
+
+                if dep_name not in visited:
+                    queue.append(dep_name)
+
+        # Phase 2: copy only after successful validation.
         target_site_packages.mkdir(parents=True, exist_ok=True)
         resolved_target = target_site_packages.resolve()
 
-        while queue:
-            current = queue.pop(0)
-            if current in visited:
-                continue
-            dist = dist_by_name.get(current)
-            if dist is None:
-                continue
-            visited.add(current)
-
+        for dist in distributions_to_copy:
             for rel_file in dist.files or ():
                 rel_parts = rel_file.parts
-                if not rel_parts or rel_parts[0] == ".." or rel_parts[0] == "__pycache__":
+
+                if (
+                    not rel_parts
+                    or rel_parts[0] == ".."
+                    or rel_parts[0] == "__pycache__"
+                ):
                     continue
+
                 if "__pycache__" in rel_parts or rel_file.suffix == ".pyc":
                     continue
+
                 src_path = Path(dist.locate_file(rel_file))
+
                 if not src_path.is_file():
                     continue
+
                 dst_path = (target_site_packages / rel_file).resolve()
+
                 if not dst_path.is_relative_to(resolved_target):
                     continue
+
                 dst_path.parent.mkdir(parents=True, exist_ok=True)
+
                 if not dst_path.exists():
                     shutil.copy2(src_path, dst_path)
-
-            for dep_name in self._iter_dist_requirements(dist):
-                if dep_name not in visited:
-                    queue.append(dep_name)
 
         return True
