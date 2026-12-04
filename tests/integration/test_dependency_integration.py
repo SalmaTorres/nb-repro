@@ -445,3 +445,74 @@ class TestDependencyIntegration:
         assert len(rep_pip.cycles) == 1
         assert rep_pip.inconsistencies[0].resolution_status is ResolutionStatus.UNRESOLVED
         assert rep_pip.inconsistencies[0].evidence["decision"] == "pip_install_failed"
+
+    def test_integration_rejects_wheel_incompatible_with_python_version(
+        self,
+        tmp_path: Path,
+        local_pypi_server: dict,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # The fixture publishes future-only==2.0.0 with Requires-Python >=3.99.
+        # Skip only if the test interpreter eventually satisfies that constraint.
+        if sys.version_info >= (3, 99):
+            pytest.skip("The future-only fixture is compatible with this Python version.")
+
+        monkeypatch.setenv("PIP_NO_INDEX", "1")
+
+        project = tmp_path / "future_project"
+        project.mkdir()
+
+        host_ver = (
+            f"{sys.version_info.major}."
+            f"{sys.version_info.minor}."
+            f"{sys.version_info.micro}"
+        )
+
+        nb = nbformat.v4.new_notebook(
+            cells=[
+                nbformat.v4.new_code_cell(
+                    source="import future_only",
+                    id="future1",
+                    execution_count=1,
+                    outputs=[],
+                )
+            ],
+            metadata={
+                "kernelspec": {
+                    "name": "python3",
+                    "language": "python",
+                    "display_name": "Python 3",
+                },
+                "language_info": {
+                    "name": "python",
+                    "version": host_ver,
+                },
+            },
+        )
+
+        nb_path = project / "future_only.ipynb"
+        nbformat.write(nb, nb_path)
+
+        orchestrator = ReproducibilityOrchestrator(
+            fs_port=FsAdapter(),
+            env_port=LocalEnvironmentAdapter(),
+            kernel_port=JupyterKernelAdapter(),
+            registry_port=PyPIRegistryAdapter(
+                base_url=f"{local_pypi_server['base_url']}/pypi"
+            ),
+        )
+
+        report = orchestrator.verify_notebook(
+            notebook_path=str(nb_path),
+            config=RuntimeConfig(max_retries=3, network_timeout=5.0),
+            safety_confirmed=True,
+        )
+
+        assert report.final_status is ExecutionStatus.FAILED
+        assert len(report.cycles) == 1
+        assert report.installed_dependencies == ()
+
+        inconsistency = report.inconsistencies[0]
+        assert inconsistency.resolution_status is ResolutionStatus.UNRESOLVED
+        assert inconsistency.evidence["decision"] == "no_compatible_wheel"
+        assert inconsistency.evidence["package_name"] == "future-only"
