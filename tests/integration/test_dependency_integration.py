@@ -321,6 +321,37 @@ class TestDependencyIntegration:
         assert report.inconsistencies[0].resolution_status is ResolutionStatus.RESOLVED
         assert report.inconsistencies[0].evidence["package_name"] == "PyYAML"
 
+        # Verify dependency resolution is persisted in the JSON report.
+        report_file = out_dir / "report.json"
+        assert report_file.is_file()
+
+        persisted = json.loads(report_file.read_text(encoding="utf-8"))
+
+        assert persisted["final_status"] == "matched"
+        assert persisted["exact_match"] is True
+        assert persisted["installed_dependencies"] == ["PyYAML==6.0.2"]
+
+        assert len(persisted["cycles"]) == 2
+        assert [cycle["status"] for cycle in persisted["cycles"]] == [
+            "failed",
+            "matched",
+        ]
+
+        assert len(persisted["inconsistencies"]) == 1
+        inconsistency = persisted["inconsistencies"][0]
+
+        assert inconsistency["resolution_status"] == "resolved"
+
+        evidence = inconsistency["evidence"]
+        assert evidence["decision"] == "installed_verified_wheel"
+        assert evidence["package_name"] == "PyYAML"
+        assert evidence["selected_version"] == "6.0.2"
+        assert evidence["wheel_filename"]
+        assert len(evidence["wheel_sha256"]) == 64
+        assert evidence["requires_python"]
+        assert evidence["mapping_source"]
+        assert "yaml" in evidence["provided_modules"]
+
         # Confirm transitive dep was NOT installed into host Python environment
         with pytest.raises(ModuleNotFoundError):
             __import__("dep_helper")
