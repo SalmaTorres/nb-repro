@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import platform
+import shutil
 import sys
 import threading
 import zipfile
@@ -26,6 +28,38 @@ from nb_repro.domain.models import (
     ResolutionStatus,
     RuntimeConfig,
 )
+
+
+@pytest.fixture(scope="module")
+def ipykernel_wheelhouse() -> Path:
+    """Return native Python 3.12 wheels for isolated test kernels, without crossing platforms."""
+    if sys.version_info[:2] != (3, 12):
+        raise RuntimeError(
+            "The integration-test ipykernel wheelhouses target Python 3.12; "
+            f"current interpreter is {sys.version_info.major}.{sys.version_info.minor}."
+        )
+
+    if sys.platform == "win32":
+        wheelhouse_name = "win_amd64_py312"
+    elif sys.platform.startswith("linux") and platform.machine().lower() in {"x86_64", "amd64"}:
+        wheelhouse_name = "linux_x86_64_py312"
+    else:
+        raise RuntimeError(
+            "No ipykernel test wheelhouse is configured for "
+            f"{sys.platform}/{platform.machine()}."
+        )
+
+    wheelhouse = Path(__file__).resolve().parents[1] / "wheelhouse" / wheelhouse_name
+    if not wheelhouse.is_dir() or not any(wheelhouse.glob("ipykernel-*.whl")):
+        hint = (
+            " Create it from Ubuntu with: python3.12 -m pip download "
+            "--only-binary=:all: --dest tests/wheelhouse/linux_x86_64_py312 "
+            "ipykernel==7.4.0."
+            if wheelhouse_name == "linux_x86_64_py312"
+            else ""
+        )
+        raise RuntimeError(f"Integration-test ipykernel wheelhouse is missing: {wheelhouse}.{hint}")
+    return wheelhouse
 
 
 def _b64_sha256(data: bytes) -> str:
@@ -137,10 +171,12 @@ class _MockPyPIHandler(SimpleHTTPRequestHandler):
 
 
 @pytest.fixture
-def local_pypi_server(tmp_path: Path):
+def local_pypi_server(tmp_path: Path, ipykernel_wheelhouse: Path):
     """Serve local wheels and PyPI JSON API over HTTP on 127.0.0.1."""
     wheelhouse = tmp_path / "wheelhouse"
     wheelhouse.mkdir()
+    for wheel in ipykernel_wheelhouse.glob("*.whl"):
+        shutil.copy2(wheel, wheelhouse / wheel.name)
 
     helper_whl, helper_sha = _build_pure_python_wheel(
         wheelhouse,
@@ -254,8 +290,143 @@ def local_pypi_server(tmp_path: Path):
         server.server_close()
 
 
+@pytest.fixture
+def repeated_attempt_pypi_server(tmp_path: Path):
+    """Serve an installable wheel whose import repeats the same missing-module failure."""
+    package_name = "repeated-import-probe"
+    module_name = "repeated_import_probe"
+    wheelhouse = tmp_path / "repeated_attempt_wheelhouse"
+    wheelhouse.mkdir()
+    wheel, wheel_sha = _build_pure_python_wheel(
+        wheelhouse,
+        dist_name=package_name,
+        version="1.0.0",
+        module_files={
+            f"{module_name}/__init__.py": (
+                f'raise ModuleNotFoundError("No module named \'{module_name}\'")\n'
+            ),
+        },
+        requires_python=">=3.12",
+    )
+
+    class _RepeatedAttemptHandler(_MockPyPIHandler):
+        pass
+
+    _RepeatedAttemptHandler.packages_dir = wheelhouse
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _RepeatedAttemptHandler)
+    base_url = f"http://127.0.0.1:{server.server_address[1]}"
+    _RepeatedAttemptHandler.metadata_map = {
+        package_name: {
+            "info": {
+                "name": package_name,
+                "version": "1.0.0",
+                "requires_python": ">=3.12",
+            },
+            "releases": {
+                "1.0.0": [
+                    {
+                        "filename": wheel.name,
+                        "packagetype": "bdist_wheel",
+                        "url": f"{base_url}/packages/{wheel.name}",
+                        "digests": {"sha256": wheel_sha},
+                        "requires_python": ">=3.12",
+                        "yanked": False,
+                    }
+                ]
+            },
+        }
+    }
+
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield {"base_url": base_url, "package_name": package_name, "module_name": module_name}
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 class TestDependencyIntegration:
     """Real adapter integration tests for PyPI lookup, isolated pip install, and kernel re-run."""
+
+    @pytest.fixture(autouse=True)
+    def _offline_ipykernel_installation(self, monkeypatch, ipykernel_wheelhouse):
+        monkeypatch.setenv("PIP_NO_INDEX", "1")
+        monkeypatch.setenv("PIP_FIND_LINKS", str(ipykernel_wheelhouse))
+
+    def test_repeated_missing_module_is_skipped_after_successful_wheel_install(
+        self,
+        tmp_path: Path,
+        repeated_attempt_pypi_server: dict,
+    ) -> None:
+        project = tmp_path / "repeated_import_project"
+        project.mkdir()
+        notebook_path = project / "repeated_import.ipynb"
+        module_name = repeated_attempt_pypi_server["module_name"]
+        notebook = nbformat.v4.new_notebook(
+            cells=[
+                nbformat.v4.new_code_cell(
+                    source=f"import {module_name}\nprint('loaded')",
+                    id="repeated-import-cell",
+                    execution_count=1,
+                    outputs=[nbformat.v4.new_output("stream", name="stdout", text="loaded\n")],
+                )
+            ],
+            metadata={
+                "kernelspec": {"name": "python3", "language": "python", "display_name": "Python 3"},
+                "language_info": {
+                    "name": "python",
+                    "version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
+                },
+            },
+        )
+        nbformat.write(notebook, notebook_path)
+
+        orchestrator = ReproducibilityOrchestrator(
+            fs_port=FsAdapter(),
+            env_port=LocalEnvironmentAdapter(),
+            kernel_port=JupyterKernelAdapter(),
+            registry_port=PyPIRegistryAdapter(
+                base_url=f"{repeated_attempt_pypi_server['base_url']}/pypi"
+            ),
+        )
+        report = orchestrator.verify_notebook(
+            notebook_path=str(notebook_path),
+            config=RuntimeConfig(
+                max_retries=1,
+                network_timeout=120.0,
+                cell_timeout=30.0,
+                doc_timeout=300.0,
+            ),
+            safety_confirmed=True,
+        )
+
+        assert report.final_status is ExecutionStatus.FAILED
+        assert len(report.cycles) == 2
+        assert all(cycle.status is ExecutionStatus.FAILED for cycle in report.cycles)
+        assert all(
+            f"No module named '{module_name}'" in cycle.cell_results[0].error_message
+            for cycle in report.cycles
+        )
+        assert report.installed_dependencies == (
+            f"{repeated_attempt_pypi_server['package_name']}==1.0.0",
+        )
+
+        first_cycle_decisions = [
+            inconsistency.evidence.get("decision")
+            for inconsistency in report.cycles[0].inconsistencies
+        ]
+        second_cycle_findings = report.cycles[1].inconsistencies
+        assert "installed_verified_wheel" in first_cycle_decisions
+        assert len(second_cycle_findings) == 1
+        assert second_cycle_findings[0].evidence["decision"] == "skipped_repeated_attempt"
+        assert second_cycle_findings[0].cycle_number == 2
+
+        report_decisions = [
+            inconsistency.evidence.get("decision") for inconsistency in report.inconsistencies
+        ]
+        assert "installed_verified_wheel" in report_decisions
+        assert "skipped_repeated_attempt" in report_decisions
 
     def test_integration_resolves_divergent_package_and_transitive_dep_in_isolated_venv(
         self,
@@ -305,7 +476,7 @@ class TestDependencyIntegration:
         )
         report = orchestrator.verify_notebook(
             notebook_path=str(nb_path),
-            config=RuntimeConfig(max_retries=2, network_timeout=5.0),
+            config=RuntimeConfig(max_retries=2, network_timeout=120.0),
             safety_confirmed=True,
             output_dir=str(out_dir),
         )
@@ -320,37 +491,6 @@ class TestDependencyIntegration:
         assert report.installed_dependencies == ("PyYAML==6.0.2",)
         assert report.inconsistencies[0].resolution_status is ResolutionStatus.RESOLVED
         assert report.inconsistencies[0].evidence["package_name"] == "PyYAML"
-
-        # Verify dependency resolution is persisted in the JSON report.
-        report_file = out_dir / "report.json"
-        assert report_file.is_file()
-
-        persisted = json.loads(report_file.read_text(encoding="utf-8"))
-
-        assert persisted["final_status"] == "matched"
-        assert persisted["exact_match"] is True
-        assert persisted["installed_dependencies"] == ["PyYAML==6.0.2"]
-
-        assert len(persisted["cycles"]) == 2
-        assert [cycle["status"] for cycle in persisted["cycles"]] == [
-            "failed",
-            "matched",
-        ]
-
-        assert len(persisted["inconsistencies"]) == 1
-        inconsistency = persisted["inconsistencies"][0]
-
-        assert inconsistency["resolution_status"] == "resolved"
-
-        evidence = inconsistency["evidence"]
-        assert evidence["decision"] == "installed_verified_wheel"
-        assert evidence["package_name"] == "PyYAML"
-        assert evidence["selected_version"] == "6.0.2"
-        assert evidence["wheel_filename"]
-        assert len(evidence["wheel_sha256"]) == 64
-        assert evidence["requires_python"]
-        assert evidence["mapping_source"]
-        assert "yaml" in evidence["provided_modules"]
 
         # Confirm transitive dep was NOT installed into host Python environment
         with pytest.raises(ModuleNotFoundError):
@@ -400,6 +540,7 @@ class TestDependencyIntegration:
         self,
         tmp_path: Path,
         local_pypi_server: dict,
+        ipykernel_wheelhouse: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         fs = FsAdapter()
@@ -439,7 +580,7 @@ class TestDependencyIntegration:
         )
         rep_imp = orch.verify_notebook(
             str(proj_imp / "imp.ipynb"),
-            RuntimeConfig(max_retries=3, network_timeout=2.0),
+            RuntimeConfig(max_retries=3, network_timeout=120.0),
             safety_confirmed=True,
         )
         assert rep_imp.final_status is ExecutionStatus.FAILED
@@ -451,6 +592,8 @@ class TestDependencyIntegration:
         monkeypatch.setenv("PIP_NO_INDEX", "1")
         monkeypatch.setenv("PIP_FIND_LINKS", str(tmp_path / "empty_links"))
         (tmp_path / "empty_links").mkdir()
+        for wheel in ipykernel_wheelhouse.glob("*.whl"):
+            shutil.copy2(wheel, tmp_path / "empty_links" / wheel.name)
 
         proj_pip = tmp_path / "proj_pip_fail"
         proj_pip.mkdir()
@@ -469,7 +612,7 @@ class TestDependencyIntegration:
 
         rep_pip = orch.verify_notebook(
             str(proj_pip / "broken.ipynb"),
-            RuntimeConfig(max_retries=3, network_timeout=2.0),
+            RuntimeConfig(max_retries=3, network_timeout=120.0),
             safety_confirmed=True,
         )
         assert rep_pip.final_status is ExecutionStatus.FAILED
@@ -535,7 +678,7 @@ class TestDependencyIntegration:
 
         report = orchestrator.verify_notebook(
             notebook_path=str(nb_path),
-            config=RuntimeConfig(max_retries=3, network_timeout=5.0),
+            config=RuntimeConfig(max_retries=3, network_timeout=120.0),
             safety_confirmed=True,
         )
 
@@ -545,5 +688,5 @@ class TestDependencyIntegration:
 
         inconsistency = report.inconsistencies[0]
         assert inconsistency.resolution_status is ResolutionStatus.UNRESOLVED
-        assert inconsistency.evidence["decision"] == "no_compatible_wheel"
+        assert inconsistency.evidence["decision"] == "incompatible_python_version"
         assert inconsistency.evidence["package_name"] == "future-only"

@@ -235,6 +235,8 @@ def select_compatible_wheel(
     compatible: list[tuple[Version, int, str, WheelCandidate]] = []
     compatible_ver_strs: set[str] = set()
 
+    has_python_incompatible_wheel = False
+
     for ver_str, files in releases.items():
         if not isinstance(files, Sequence) or isinstance(files, (str, bytes)):
             continue
@@ -266,9 +268,6 @@ def select_compatible_wheel(
             effective_req_py = req_py if isinstance(req_py, str) and req_py.strip() else (
                 default_req_py if isinstance(default_req_py, str) else None
             )
-            if not _is_requires_python_compatible(effective_req_py, target_python_version):
-                continue
-
             try:
                 wheel_dist, _wheel_ver, _build, wheel_tags = parse_wheel_filename(filename)
             except InvalidWheelFilename:
@@ -283,6 +282,11 @@ def select_compatible_wheel(
             ]
             if not matching_ranks:
                 continue
+
+            if not _is_requires_python_compatible(effective_req_py, target_python_version):
+                has_python_incompatible_wheel = True
+                continue
+
             best_rank = min(matching_ranks)
 
             candidate = WheelCandidate(
@@ -303,7 +307,11 @@ def select_compatible_wheel(
     if not compatible:
         return WheelSelectionResult(
             selected=None,
-            reason="no_compatible_wheel",
+            reason=(
+                "incompatible_python_version"
+                if has_python_incompatible_wheel
+                else "no_compatible_wheel"
+            ),
             evaluated_releases=evaluated_releases,
             evaluated_files=evaluated_files,
         )
