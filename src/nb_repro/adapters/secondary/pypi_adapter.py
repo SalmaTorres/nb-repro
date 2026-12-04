@@ -14,7 +14,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from nb_repro.domain.models import RegistryLookupError
+from nb_repro.domain.models import InvalidRegistryMetadataError, RegistryLookupError
 
 
 class PyPIRegistryAdapter:
@@ -30,8 +30,9 @@ class PyPIRegistryAdapter:
     ) -> Mapping[str, Any]:
         """Fetch package JSON metadata from PyPI within network_timeout seconds.
 
-        Returns an empty dict when PyPI responds with HTTP 404 (package does not exist).
-        Raises RegistryLookupError on network failures, HTTP errors != 404, or invalid payloads.
+        Returns an empty dict only for HTTP 404 (package does not exist).
+        Raises RegistryLookupError for network failures and InvalidRegistryMetadataError
+        for successful responses that do not contain a releases mapping.
         """
         encoded = urllib.parse.quote(package_name.strip())
         url = f"{self._base_url}/{encoded}/json"
@@ -53,12 +54,14 @@ class PyPIRegistryAdapter:
         try:
             data = json.loads(payload)
         except json.JSONDecodeError as exc:
-            raise RegistryLookupError(
+            raise InvalidRegistryMetadataError(
                 f"Invalid JSON payload from PyPI for {package_name!r}: {exc}"
             ) from exc
 
-        if not isinstance(data, dict):
-            raise RegistryLookupError(f"Unexpected PyPI metadata payload for {package_name!r}")
+        if not isinstance(data, dict) or not isinstance(data.get("releases"), Mapping):
+            raise InvalidRegistryMetadataError(
+                f"Missing or invalid releases metadata from PyPI for {package_name!r}"
+            )
         return data
 
     def download_wheel(

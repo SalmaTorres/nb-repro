@@ -1,0 +1,1577 @@
+﻿position,notebook_id,repository,notebook_path,missing_packages,imports_found,error_package_in_imports,error_package_not_found_in_imports,code_cells_read,error_messages,manifest_files
+1,1600,maxvthof/EcN_model,notebooks/4.2_Curation_reactions_balance.ipynb,cobra,cobra; glob; numpy; pandas,cobra,,184,"ModuleNotFoundError: Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 84, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 105, in preprocess_cell
+    cell = self.execute_cell(cell, index, store_history=True)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbclient/util.py"", line 84, in wrapped
+    return just_run(coro(*args, **kwargs))
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbclient/util.py"", line 62, in just_run
+    return loop.run_until_complete(coro)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/asyncio/base_events.py"", line 587, in run_until_complete
+    return future.result()
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbclient/client.py"", line 965, in async_execute_cell
+    await self._check_raise_for_error(cell, cell_index, exec_reply)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbclient/client.py"", line 862, in _check_raise_for_error
+    raise CellExecutionError.from_cell_and_msg(cell, exec_reply_content)
+nbclient.exceptions.CellExecutionError: An error occurred while executing the following cell:
+------------------
+#import package needed
+import cobra
+import pandas as pd
+import numpy as np
+from cobra.io import load_json_model
+from cobra import Reaction
+from glob import glob
+------------------
+
+[0;31m---------------------------------------------------------------------------[0m
+[0;31mModuleNotFoundError[0m                       Traceback (most recent call last)
+[0;32m/tmp/ipykernel_393148/963759482.py[0m in [0;36m<module>[0;34m[0m
+[1;32m      1[0m [0;31m#import package needed[0m[0;34m[0m[0;34m[0m[0;34m[0m[0m
+[0;32m----> 2[0;31m [0;32mimport[0m [0mcobra[0m[0;34m[0m[0;34m[0m[0m
+[0m[1;32m      3[0m [0;32mimport[0m [0mpandas[0m [0;32mas[0m [0mpd[0m[0;34m[0m[0;34m[0m[0m
+[1;32m      4[0m [0;32mimport[0m [0mnumpy[0m [0;32mas[0m [0mnp[0m[0;34m[0m[0;34m[0m[0m
+[1;32m      5[0m [0;32mfrom[0m [0mcobra[0m[0;34m.[0m[0mio[0m [0;32mimport[0m [0mload_json_model[0m[0;34m[0m[0;34m[0m[0m
+
+[0;31mModuleNotFoundError[0m: No module named 'cobra'
+ModuleNotFoundError: No module named 'cobra'
+
+",environment.yaml
+2,1612,rdkit/UGM_2020,Notebooks/Landrum_WhatsNew.ipynb,rdkit,IPython; ipycytoscape; ipywidgets; networkx; numpy; rdkit; urllib,rdkit,,137,"ModuleNotFoundError: Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 84, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 105, in preprocess_cell
+    cell = self.execute_cell(cell, index, store_history=True)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbclient/util.py"", line 84, in wrapped
+    return just_run(coro(*args, **kwargs))
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbclient/util.py"", line 62, in just_run
+    return loop.run_until_complete(coro)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/asyncio/base_events.py"", line 587, in run_until_complete
+    return future.result()
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbclient/client.py"", line 965, in async_execute_cell
+    await self._check_raise_for_error(cell, cell_index, exec_reply)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbclient/client.py"", line 862, in _check_raise_for_error
+    raise CellExecutionError.from_cell_and_msg(cell, exec_reply_content)
+nbclient.exceptions.CellExecutionError: An error occurred while executing the following cell:
+------------------
+from rdkit import Chem
+from rdkit.Chem.Draw import IPythonConsole
+IPythonConsole.molSize = 350,300
+from rdkit.Chem import Draw
+from rdkit.Chem import rdMolHash
+doravirine = Chem.MolFromSmiles('Cn1c(n[nH]c1=O)Cn2ccc(c(c2=O)Oc3cc(cc(c3)Cl)C#N)C(F)(F)F')
+doravirine
+------------------
+
+[0;31m---------------------------------------------------------------------------[0m
+[0;31mModuleNotFoundError[0m                       Traceback (most recent call last)
+[0;32m/tmp/ipykernel_394168/1155576749.py[0m in [0;36m<module>[0;34m[0m
+[0;32m----> 1[0;31m [0;32mfrom[0m [0mrdkit[0m [0;32mimport[0m [0mChem[0m[0;34m[0m[0;34m[0m[0m
+[0m[1;32m      2[0m [0;32mfrom[0m [0mrdkit[0m[0;34m.[0m[0mChem[0m[0;34m.[0m[0mDraw[0m [0;32mimport[0m [0mIPythonConsole[0m[0;34m[0m[0;34m[0m[0m
+[1;32m      3[0m [0mIPythonConsole[0m[0;34m.[0m[0mmolSize[0m [0;34m=[0m [0;36m350[0m[0;34m,[0m[0;36m300[0m[0;34m[0m[0;34m[0m[0m
+[1;32m      4[0m [0;32mfrom[0m [0mrdkit[0m[0;34m.[0m[0mChem[0m [0;32mimport[0m [0mDraw[0m[0;34m[0m[0;34m[0m[0m
+[1;32m      5[0m [0;32mfrom[0m [0mrdkit[0m[0;34m.[0m[0mChem[0m [0;32mimport[0m [0mrdMolHash[0m[0;34m[0m[0;34m[0m[0m
+
+[0;31mModuleNotFoundError[0m: No module named 'rdkit'
+ModuleNotFoundError: No module named 'rdkit'
+
+",environment.yml
+3,6506,volkamerlab/teachopencadd,teachopencadd/talktorials/T018_automated_cadd_pipeline/talktorial.ipynb,pandas,pandas; pathlib; utils,pandas,,133,"ModuleNotFoundError: Traceback (most recent call last):
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbconvert/preprocessors/execute.py"", line 100, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbconvert/preprocessors/execute.py"", line 121, in preprocess_cell
+    cell = self.execute_cell(cell, index, store_history=True)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/jupyter_core/utils/__init__.py"", line 166, in wrapped
+    return loop.run_until_complete(inner)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/asyncio/base_events.py"", line 647, in run_until_complete
+    return future.result()
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbclient/client.py"", line 1021, in async_execute_cell
+    await self._check_raise_for_error(cell, cell_index, exec_reply)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbclient/client.py"", line 915, in _check_raise_for_error
+    raise CellExecutionError.from_cell_and_msg(cell, exec_reply_content)
+nbclient.exceptions.CellExecutionError: An error occurred while executing the following cell:
+------------------
+from utils import FrozenData
+
+frozen_data_project1 = FrozenData(""Project1"", USE_FROZEN_DATASETS)
+frozen_data_project2 = FrozenData(""Project2"", USE_FROZEN_DATASETS)
+------------------
+
+[0;31m---------------------------------------------------------------------------[0m
+[0;31mModuleNotFoundError[0m                       Traceback (most recent call last)
+Cell [0;32mIn[4], line 1[0m
+[0;32m----> 1[0m [38;5;28;01mfrom[39;00m [38;5;21;01mutils[39;00m [38;5;28;01mimport[39;00m FrozenData
+[1;32m      3[0m frozen_data_project1 [38;5;241m=[39m FrozenData([38;5;124m""[39m[38;5;124mProject1[39m[38;5;124m""[39m, USE_FROZEN_DATASETS)
+[1;32m      4[0m frozen_data_project2 [38;5;241m=[39m FrozenData([38;5;124m""[39m[38;5;124mProject2[39m[38;5;124m""[39m, USE_FROZEN_DATASETS)
+
+File [0;32m/beegfs/ti89cos/rerun/execution/037121e48c40d0f9449518a0000efb6cfcfdf3/teachopencadd/talktorials/T018_automated_cadd_pipeline/utils/__init__.py:6[0m
+[1;32m      1[0m [38;5;124;03m""""""[39;00m
+[1;32m      2[0m [38;5;124;03mMain classes used in Talktorial T018.[39;00m
+[1;32m      3[0m [38;5;124;03m""""""[39;00m
+[1;32m      5[0m [38;5;28;01mfrom[39;00m [38;5;21;01m.[39;00m[38;5;21;01mconsts[39;00m [38;5;28;01mimport[39;00m Consts
+[0;32m----> 6[0m [38;5;28;01mfrom[39;00m [38;5;21;01m.[39;00m[38;5;21;01mspecs[39;00m [38;5;28;01mimport[39;00m Specs
+[1;32m      7[0m [38;5;28;01mfrom[39;00m [38;5;21;01m.[39;00m[38;5;21;01mprotein[39;00m [38;5;28;01mimport[39;00m Protein
+[1;32m      8[0m [38;5;28;01mfrom[39;00m [38;5;21;01m.[39;00m[38;5;21;01mligand[39;00m [38;5;28;01mimport[39;00m Ligand
+
+File [0;32m/beegfs/ti89cos/rerun/execution/037121e48c40d0f9449518a0000efb6cfcfdf3/teachopencadd/talktorials/T018_automated_cadd_pipeline/utils/specs.py:11[0m
+[1;32m      8[0m [38;5;28;01mimport[39;00m [38;5;21;01mnumpy[39;00m [38;5;28;01mas[39;00m [38;5;21;01mnp[39;00m  [38;5;66;03m# for some more functionalities when using Pandas (e.g. for handling NaN values)[39;00m
+[1;32m     10[0m [38;5;28;01mfrom[39;00m [38;5;21;01m.[39;00m[38;5;21;01mconsts[39;00m [38;5;28;01mimport[39;00m Consts
+[0;32m---> 11[0m [38;5;28;01mfrom[39;00m [38;5;21;01m.[39;00m[38;5;21;01mhelpers[39;00m [38;5;28;01mimport[39;00m io
+[1;32m     14[0m [38;5;28;01mclass[39;00m [38;5;21;01mSpecs[39;00m:
+[1;32m     15[0m [38;5;250m    [39m[38;5;124;03m""""""[39;00m
+[1;32m     16[0m [38;5;124;03m    Class containing all the input data and output paths of the project.[39;00m
+[1;32m     17[0m [38;5;124;03m    Take the filepath to the CSV input data, as well as a main output path, [39;00m
+[0;32m   (...)[0m
+[1;32m     21[0m [38;5;124;03m    and any missing optional parameter will be set to its default value.[39;00m
+[1;32m     22[0m [38;5;124;03m    """"""[39;00m
+
+File [0;32m/beegfs/ti89cos/rerun/execution/037121e48c40d0f9449518a0000efb6cfcfdf3/teachopencadd/talktorials/T018_automated_cadd_pipeline/utils/helpers/io.py:9[0m
+[1;32m      1[0m [38;5;124;03m""""""[39;00m
+[1;32m      2[0m [38;5;124;03mContains all the necessary functions for handling the input and output data;[39;00m
+[1;32m      3[0m [38;5;124;03me.g. creating a DataFrame from the input CSV file, extracting specific information[39;00m
+[1;32m      4[0m [38;5;124;03mfrom the DataFrame, or creating folders for storing the output data.[39;00m
+[1;32m      5[0m [38;5;124;03m""""""[39;00m
+[1;32m      7[0m [38;5;28;01mfrom[39;00m [38;5;21;01mpathlib[39;00m [38;5;28;01mimport[39;00m Path  [38;5;66;03m# for creating folders and handling local paths[39;00m
+[0;32m----> 9[0m [38;5;28;01mimport[39;00m [38;5;21;01mpandas[39;00m [38;5;28;01mas[39;00m [38;5;21;01mpd[39;00m  [38;5;66;03m# for creating dataframes and handling data[39;00m
+[1;32m     12[0m [38;5;28;01mdef[39;00m [38;5;21mcreate_dataframe_from_csv_input_file[39m(
+[1;32m     13[0m     input_data_filepath, list_of_index_column_names, list_of_columns_to_keep
+[1;32m     14[0m ):
+[1;32m     15[0m [38;5;250m    [39m[38;5;124;03m""""""[39;00m
+[1;32m     16[0m [38;5;124;03m    Read a CSV file and create a pandas DataFrame with given specifications.[39;00m
+[1;32m     17[0m 
+[0;32m   (...)[0m
+[1;32m     30[0m [38;5;124;03m        Pipeline IO specifications.[39;00m
+[1;32m     31[0m [38;5;124;03m    """"""[39;00m
+
+[0;31mModuleNotFoundError[0m: No module named 'pandas'
+ModuleNotFoundError: No module named 'pandas'
+
+",.binder/environment.yml; setup.cfg; setup.py
+4,8959,maxcorlabs/Corona_Cost_Effectiveness,vaccination_life_savings_paper/vaccinations_life_savings_in_israel-Copy1.ipynb,makedalytics,IPython; datetime; makedalytics; math; matplotlib; numpy; pandas; scipy,makedalytics,,121,"ModuleNotFoundError: Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbconvert/preprocessors/execute.py"", line 100, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbconvert/preprocessors/execute.py"", line 121, in preprocess_cell
+    cell = self.execute_cell(cell, index, store_history=True)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/jupyter_core/utils/__init__.py"", line 166, in wrapped
+    return loop.run_until_complete(inner)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/asyncio/base_events.py"", line 616, in run_until_complete
+    return future.result()
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbclient/client.py"", line 1021, in async_execute_cell
+    await self._check_raise_for_error(cell, cell_index, exec_reply)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbclient/client.py"", line 915, in _check_raise_for_error
+    raise CellExecutionError.from_cell_and_msg(cell, exec_reply_content)
+nbclient.exceptions.CellExecutionError: An error occurred while executing the following cell:
+------------------
+# import libraries
+import makedalytics as ma
+import pandas as pd
+import numpy as np
+import matplotlib 
+import matplotlib.pyplot as plt
+from matplotlib.collections import LineCollection
+from matplotlib import rc
+from datetime import datetime
+from datetime import date
+from pandas.tseries.offsets import DateOffset
+# math libraries and packages
+import math as mth
+from scipy import stats
+from scipy.stats import skew, kurtosis
+#import scipy
+from scipy import stats
+#fancy visualization and other fancy libraries and packages
+import datetime as dt
+from IPython.display import Markdown, display
+------------------
+
+[0;31m---------------------------------------------------------------------------[0m
+[0;31mModuleNotFoundError[0m                       Traceback (most recent call last)
+Cell [0;32mIn[1], line 2[0m
+[1;32m      1[0m [38;5;66;03m# import libraries[39;00m
+[0;32m----> 2[0m [38;5;28;01mimport[39;00m [38;5;21;01mmakedalytics[39;00m [38;5;28;01mas[39;00m [38;5;21;01mma[39;00m
+[1;32m      3[0m [38;5;28;01mimport[39;00m [38;5;21;01mpandas[39;00m [38;5;28;01mas[39;00m [38;5;21;01mpd[39;00m
+[1;32m      4[0m [38;5;28;01mimport[39;00m [38;5;21;01mnumpy[39;00m [38;5;28;01mas[39;00m [38;5;21;01mnp[39;00m
+
+[0;31mModuleNotFoundError[0m: No module named 'makedalytics'
+ModuleNotFoundError: No module named 'makedalytics'
+
+",curve_fitting_1/requirements.txt; requirements.txt
+5,23104,theislab/single-cell-tutorial,old_releases/Case-study_Mouse-intestinal-epithelium_1902.ipynb,scanpy,gprofiler; maren_codes; matplotlib; numpy; pandas; rpy2; scanpy; scipy; seaborn; warnings,scanpy,,120,"ModuleNotFoundError: Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.6/site-packages/nbconvert/preprocessors/execute.py"", line 405, in preprocess
+    nb, resources = super(ExecutePreprocessor, self).preprocess(nb, resources)
+  File ""run_notebook.py"", line 37, in preprocess
+    nb.cells[index], resources, index
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.6/site-packages/nbconvert/preprocessors/execute.py"", line 448, in preprocess_cell
+    raise CellExecutionError.from_cell_and_msg(cell, out)
+nbconvert.preprocessors.execute.CellExecutionError: An error occurred while executing the following cell:
+------------------
+import scanpy.api as sc
+import numpy as np
+import scipy as sp
+import pandas as pd
+import matplotlib.pyplot as plt
+from matplotlib import rcParams
+from matplotlib import colors
+import seaborn as sb
+from maren_codes import combat as c
+from gprofiler import gprofiler
+
+import warnings
+from rpy2.rinterface import RRuntimeWarning
+from rpy2.robjects import pandas2ri
+
+
+%load_ext rpy2.ipython
+------------------
+
+[0;31m---------------------------------------------------------------------------[0m
+[0;31mModuleNotFoundError[0m                       Traceback (most recent call last)
+[0;32m<ipython-input-1-1c41b0a71861>[0m in [0;36m<module>[0;34m[0m
+[0;32m----> 1[0;31m [0;32mimport[0m [0mscanpy[0m[0;34m.[0m[0mapi[0m [0;32mas[0m [0msc[0m[0;34m[0m[0;34m[0m[0m
+[0m[1;32m      2[0m [0;32mimport[0m [0mnumpy[0m [0;32mas[0m [0mnp[0m[0;34m[0m[0;34m[0m[0m
+[1;32m      3[0m [0;32mimport[0m [0mscipy[0m [0;32mas[0m [0msp[0m[0;34m[0m[0;34m[0m[0m
+[1;32m      4[0m [0;32mimport[0m [0mpandas[0m [0;32mas[0m [0mpd[0m[0;34m[0m[0;34m[0m[0m
+[1;32m      5[0m [0;32mimport[0m [0mmatplotlib[0m[0;34m.[0m[0mpyplot[0m [0;32mas[0m [0mplt[0m[0;34m[0m[0;34m[0m[0m
+
+[0;31mModuleNotFoundError[0m: No module named 'scanpy'
+ModuleNotFoundError: No module named 'scanpy'
+
+",Dockerfile
+6,23624,arvidl/lvv-ri,notebooks/0.0-test.ipynb,tzlocal,IPython; matplotlib; numpy; pandas; rpy2; seaborn; sklearn; statsmodels; tzlocal; utils; warnings,tzlocal,,118,"ModuleNotFoundError: Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 84, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 105, in preprocess_cell
+    cell = self.execute_cell(cell, index, store_history=True)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbclient/util.py"", line 84, in wrapped
+    return just_run(coro(*args, **kwargs))
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbclient/util.py"", line 62, in just_run
+    return loop.run_until_complete(coro)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/asyncio/base_events.py"", line 587, in run_until_complete
+    return future.result()
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbclient/client.py"", line 965, in async_execute_cell
+    await self._check_raise_for_error(cell, cell_index, exec_reply)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbclient/client.py"", line 862, in _check_raise_for_error
+    raise CellExecutionError.from_cell_and_msg(cell, exec_reply_content)
+nbclient.exceptions.CellExecutionError: An error occurred while executing the following cell:
+------------------
+# For rpy2:
+import tzlocal
+------------------
+
+[0;31m---------------------------------------------------------------------------[0m
+[0;31mModuleNotFoundError[0m                       Traceback (most recent call last)
+[0;32m/tmp/ipykernel_395663/3961053447.py[0m in [0;36m<module>[0;34m[0m
+[1;32m      1[0m [0;31m# For rpy2:[0m[0;34m[0m[0;34m[0m[0;34m[0m[0m
+[0;32m----> 2[0;31m [0;32mimport[0m [0mtzlocal[0m[0;34m[0m[0;34m[0m[0m
+[0m
+[0;31mModuleNotFoundError[0m: No module named 'tzlocal'
+ModuleNotFoundError: No module named 'tzlocal'
+
+",environment.yml
+7,9053,evafast/scrnaseq_paper,03b_Figure2_LSK.ipynb,scanpy,gprofiler; helper_functions; matplotlib; numpy; pandas; scanpy,scanpy,,117,"ModuleNotFoundError: Traceback (most recent call last):
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbconvert/preprocessors/execute.py"", line 89, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbconvert/preprocessors/execute.py"", line 110, in preprocess_cell
+    cell = self.execute_cell(cell, index, store_history=True)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbclient/util.py"", line 84, in wrapped
+    return just_run(coro(*args, **kwargs))
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbclient/util.py"", line 62, in just_run
+    return loop.run_until_complete(coro)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/asyncio/base_events.py"", line 647, in run_until_complete
+    return future.result()
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbclient/client.py"", line 965, in async_execute_cell
+    await self._check_raise_for_error(cell, cell_index, exec_reply)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbclient/client.py"", line 862, in _check_raise_for_error
+    raise CellExecutionError.from_cell_and_msg(cell, exec_reply_content)
+nbclient.exceptions.CellExecutionError: An error occurred while executing the following cell:
+------------------
+%matplotlib inline
+
+import numpy as np
+import pandas as pd
+import scanpy as sc
+import matplotlib.pyplot as plt
+from gprofiler import GProfiler
+from helper_functions import *
+
+sc.settings.verbosity = 3  # verbosity: errors (0), warnings (1), info (2), hints (3)
+------------------
+
+[0;31m---------------------------------------------------------------------------[0m
+[0;31mModuleNotFoundError[0m                       Traceback (most recent call last)
+Cell [0;32mIn[2], line 5[0m
+[1;32m      3[0m [38;5;28;01mimport[39;00m [38;5;21;01mnumpy[39;00m [38;5;28;01mas[39;00m [38;5;21;01mnp[39;00m
+[1;32m      4[0m [38;5;28;01mimport[39;00m [38;5;21;01mpandas[39;00m [38;5;28;01mas[39;00m [38;5;21;01mpd[39;00m
+[0;32m----> 5[0m [38;5;28;01mimport[39;00m [38;5;21;01mscanpy[39;00m [38;5;28;01mas[39;00m [38;5;21;01msc[39;00m
+[1;32m      6[0m [38;5;28;01mimport[39;00m [38;5;21;01mmatplotlib[39;00m[38;5;21;01m.[39;00m[38;5;21;01mpyplot[39;00m [38;5;28;01mas[39;00m [38;5;21;01mplt[39;00m
+[1;32m      7[0m [38;5;28;01mfrom[39;00m [38;5;21;01mgprofiler[39;00m [38;5;28;01mimport[39;00m GProfiler
+
+[0;31mModuleNotFoundError[0m: No module named 'scanpy'
+ModuleNotFoundError: No module named 'scanpy'
+
+",Docker_images/R_scanpy/Dockerfile; Docker_images/Signac_Seurat/Dockerfile; Docker_images/Signac_v0.2.5/Dockerfile; Docker_images/gseapy/Dockerfile; Docker_images/pegasuspy_scanpy/Dockerfile; Docker_images/scanpy_1.4.6/Dockerfile; Docker_images/scanpy_1.7.2/Dockerfile
+8,3643,Cloud-Drift/earthcube-meeting-2022,PM_05_Accelerating_Lagrangian_analyses_of_oceanic_data_benchmarking_typical_workflows.ipynb,awkward,awkward; cartopy; cmocean; concurrent; dask; datetime; functools; matplotlib; mpl_toolkits; numba; numpy; os; pandas; platform; preprocess; psutil; re; scipy; time; tqdm; urllib; warnings; xarray,awkward,,95,"ModuleNotFoundError: Traceback (most recent call last):
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbconvert/preprocessors/execute.py"", line 89, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbconvert/preprocessors/execute.py"", line 110, in preprocess_cell
+    cell = self.execute_cell(cell, index, store_history=True)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbclient/util.py"", line 84, in wrapped
+    return just_run(coro(*args, **kwargs))
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbclient/util.py"", line 62, in just_run
+    return loop.run_until_complete(coro)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/asyncio/base_events.py"", line 647, in run_until_complete
+    return future.result()
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbclient/client.py"", line 965, in async_execute_cell
+    await self._check_raise_for_error(cell, cell_index, exec_reply)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbclient/client.py"", line 862, in _check_raise_for_error
+    raise CellExecutionError.from_cell_and_msg(cell, exec_reply_content)
+nbclient.exceptions.CellExecutionError: An error occurred while executing the following cell:
+------------------
+# Data manipulation
+import numpy as np
+import xarray as xr
+import pandas as pd
+import awkward as ak
+from scipy import stats
+
+# others
+import time
+from os.path import isfile, join
+from datetime import datetime
+import dask
+import numba as nb
+import functools
+
+# data retrieval
+import urllib.request
+import concurrent.futures 
+import re
+from tqdm import tqdm
+
+# visualization
+import matplotlib.pyplot as plt
+import matplotlib.colors as colors
+from mpl_toolkits.axes_grid1 import make_axes_locatable
+from matplotlib.ticker import MaxNLocator
+import cartopy.crs as ccrs
+from cartopy.mpl.ticker import LongitudeFormatter, LatitudeFormatter
+import cartopy.feature as cfeature
+import cmocean
+
+# we will see that the GDP DAC netcdf files contain non standard values that cause warnings
+import warnings
+warnings.simplefilter(action='ignore', category=FutureWarning)
+
+# default settings visualization
+plt.rcParams.update({'font.size': 8, 
+                     'xtick.major.pad': 1, 
+                     'ytick.major.pad': 1})
+
+# system information
+import platform
+import psutil
+------------------
+
+[0;31m---------------------------------------------------------------------------[0m
+[0;31mModuleNotFoundError[0m                       Traceback (most recent call last)
+Cell [0;32mIn[4], line 5[0m
+[1;32m      3[0m [38;5;28;01mimport[39;00m [38;5;21;01mxarray[39;00m [38;5;28;01mas[39;00m [38;5;21;01mxr[39;00m
+[1;32m      4[0m [38;5;28;01mimport[39;00m [38;5;21;01mpandas[39;00m [38;5;28;01mas[39;00m [38;5;21;01mpd[39;00m
+[0;32m----> 5[0m [38;5;28;01mimport[39;00m [38;5;21;01mawkward[39;00m [38;5;28;01mas[39;00m [38;5;21;01mak[39;00m
+[1;32m      6[0m [38;5;28;01mfrom[39;00m [38;5;21;01mscipy[39;00m [38;5;28;01mimport[39;00m stats
+[1;32m      8[0m [38;5;66;03m# others[39;00m
+
+[0;31mModuleNotFoundError[0m: No module named 'awkward'
+ModuleNotFoundError: No module named 'awkward'
+
+",environment.yml
+9,16776,GokulEpiphany/contests-final-code,he/myntra/Myntra-final-Copy2.ipynb,fastai,fastai; numpy; pandas; sklearn,fastai,,95,"ModuleNotFoundError: Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.6/site-packages/nbconvert/preprocessors/execute.py"", line 405, in preprocess
+    nb, resources = super(ExecutePreprocessor, self).preprocess(nb, resources)
+  File ""run_notebook.py"", line 37, in preprocess
+    nb.cells[index], resources, index
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.6/site-packages/nbconvert/preprocessors/execute.py"", line 448, in preprocess_cell
+    raise CellExecutionError.from_cell_and_msg(cell, out)
+nbconvert.preprocessors.execute.CellExecutionError: An error occurred while executing the following cell:
+------------------
+from fastai.imports import *
+
+from fastai.transforms import *
+from fastai.conv_learner import *
+from fastai.model import *
+from fastai.dataset import *
+from fastai.sgdr import *
+from fastai.plots import *
+------------------
+
+[0;31m---------------------------------------------------------------------------[0m
+[0;31mModuleNotFoundError[0m                       Traceback (most recent call last)
+[0;32m<ipython-input-2-82f5a6afa705>[0m in [0;36m<module>[0;34m[0m
+[0;32m----> 1[0;31m [0;32mfrom[0m [0mfastai[0m[0;34m.[0m[0mimports[0m [0;32mimport[0m [0;34m*[0m[0;34m[0m[0;34m[0m[0m
+[0m[1;32m      2[0m [0;34m[0m[0m
+[1;32m      3[0m [0;32mfrom[0m [0mfastai[0m[0;34m.[0m[0mtransforms[0m [0;32mimport[0m [0;34m*[0m[0;34m[0m[0;34m[0m[0m
+[1;32m      4[0m [0;32mfrom[0m [0mfastai[0m[0;34m.[0m[0mconv_learner[0m [0;32mimport[0m [0;34m*[0m[0;34m[0m[0;34m[0m[0m
+[1;32m      5[0m [0;32mfrom[0m [0mfastai[0m[0;34m.[0m[0mmodel[0m [0;32mimport[0m [0;34m*[0m[0;34m[0m[0;34m[0m[0m
+
+[0;31mModuleNotFoundError[0m: No module named 'fastai'
+ModuleNotFoundError: No module named 'fastai'
+
+",aicrowd-snake-species/inference/environment.yml
+10,18974,g-patlewicz/inhalation-ttc,notebooks/07_TTC_inhalation.ipynb,pandas,glob; matplotlib; numpy; pandas; re; scipy; seaborn; sklearn,pandas,,91,"ModuleNotFoundError: Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 100, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 121, in preprocess_cell
+    cell = self.execute_cell(cell, index, store_history=True)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/jupyter_core/utils/__init__.py"", line 98, in wrapped
+    return loop.run_until_complete(inner)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nest_asyncio.py"", line 90, in run_until_complete
+    return f.result()
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/asyncio/futures.py"", line 181, in result
+    raise self._exception
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/asyncio/tasks.py"", line 249, in __step
+    result = coro.send(None)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbclient/client.py"", line 1021, in async_execute_cell
+    await self._check_raise_for_error(cell, cell_index, exec_reply)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbclient/client.py"", line 915, in _check_raise_for_error
+    raise CellExecutionError.from_cell_and_msg(cell, exec_reply_content)
+nbclient.exceptions.CellExecutionError: An error occurred while executing the following cell:
+------------------
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+%matplotlib inline
+------------------
+
+[0;31m---------------------------------------------------------------------------[0m
+[0;31mModuleNotFoundError[0m                       Traceback (most recent call last)
+[0;32m/tmp/ipykernel_150448/901465343.py[0m in [0;36m<module>[0;34m[0m
+[1;32m      1[0m [0;32mimport[0m [0mnumpy[0m [0;32mas[0m [0mnp[0m[0;34m[0m[0;34m[0m[0m
+[0;32m----> 2[0;31m [0;32mimport[0m [0mpandas[0m [0;32mas[0m [0mpd[0m[0;34m[0m[0;34m[0m[0m
+[0m[1;32m      3[0m [0;32mimport[0m [0mmatplotlib[0m[0;34m.[0m[0mpyplot[0m [0;32mas[0m [0mplt[0m[0;34m[0m[0;34m[0m[0m
+[1;32m      4[0m [0;32mimport[0m [0mseaborn[0m [0;32mas[0m [0msns[0m[0;34m[0m[0;34m[0m[0m
+[1;32m      5[0m [0mget_ipython[0m[0;34m([0m[0;34m)[0m[0;34m.[0m[0mrun_line_magic[0m[0;34m([0m[0;34m'matplotlib'[0m[0;34m,[0m [0;34m'inline'[0m[0;34m)[0m[0;34m[0m[0;34m[0m[0m
+
+[0;31mModuleNotFoundError[0m: No module named 'pandas'
+ModuleNotFoundError: No module named 'pandas'
+
+",requirements.txt; setup.py
+11,8999,theislab/scib-reproducibility,notebooks/data_preprocessing/mouse_brain_atac/windows/processing_windows_large_dataset_part1.ipynb,scanpy,anndata; copy; episcanpy; numpy; pandas; scanpy,scanpy,,91,"ModuleNotFoundError: Traceback (most recent call last):
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbconvert/preprocessors/execute.py"", line 89, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbconvert/preprocessors/execute.py"", line 110, in preprocess_cell
+    cell = self.execute_cell(cell, index, store_history=True)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbclient/util.py"", line 84, in wrapped
+    return just_run(coro(*args, **kwargs))
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbclient/util.py"", line 62, in just_run
+    return loop.run_until_complete(coro)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/asyncio/base_events.py"", line 647, in run_until_complete
+    return future.result()
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbclient/client.py"", line 965, in async_execute_cell
+    await self._check_raise_for_error(cell, cell_index, exec_reply)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbclient/client.py"", line 862, in _check_raise_for_error
+    raise CellExecutionError.from_cell_and_msg(cell, exec_reply_content)
+nbclient.exceptions.CellExecutionError: An error occurred while executing the following cell:
+------------------
+import scanpy as sc
+import episcanpy.api as epi
+import numpy as np
+import anndata as ad
+import pandas as pd
+import copy
+------------------
+
+[0;31m---------------------------------------------------------------------------[0m
+[0;31mModuleNotFoundError[0m                       Traceback (most recent call last)
+Cell [0;32mIn[1], line 1[0m
+[0;32m----> 1[0m [38;5;28;01mimport[39;00m [38;5;21;01mscanpy[39;00m [38;5;28;01mas[39;00m [38;5;21;01msc[39;00m
+[1;32m      2[0m [38;5;28;01mimport[39;00m [38;5;21;01mepiscanpy[39;00m[38;5;21;01m.[39;00m[38;5;21;01mapi[39;00m [38;5;28;01mas[39;00m [38;5;21;01mepi[39;00m
+[1;32m      3[0m [38;5;28;01mimport[39;00m [38;5;21;01mnumpy[39;00m [38;5;28;01mas[39;00m [38;5;21;01mnp[39;00m
+
+[0;31mModuleNotFoundError[0m: No module named 'scanpy'
+ModuleNotFoundError: No module named 'scanpy'
+
+",notebooks/data_preprocessing/simulations/environment.yml
+12,21943,gitter-lab/t-cell-classification,transfer_learning.ipynb,cv2,IPython; collections; cv2; glob; hashlib; json; keras; math; matplotlib; numpy; os; pandas; platform; re; skimage; sklearn; tensorflow; umap; urllib; vis; zipfile,cv2,,86,"ModuleNotFoundError: Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.6/site-packages/nbconvert/preprocessors/execute.py"", line 405, in preprocess
+    nb, resources = super(ExecutePreprocessor, self).preprocess(nb, resources)
+  File ""run_notebook.py"", line 37, in preprocess
+    nb.cells[index], resources, index
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.6/site-packages/nbconvert/preprocessors/execute.py"", line 448, in preprocess_cell
+    raise CellExecutionError.from_cell_and_msg(cell, out)
+nbconvert.preprocessors.execute.CellExecutionError: An error occurred while executing the following cell:
+------------------
+import numpy as np
+import cv2
+import re
+import pandas as pd
+import os
+import platform
+import urllib.request
+import hashlib
+import zipfile
+import math
+import umap
+import tensorflow as tf
+from numpy.random import seed
+from glob import glob
+from os.path import basename, join, exists
+from collections import Counter
+from matplotlib import pyplot as plt
+from keras.models import Model
+from keras.utils import Sequence
+from keras.applications.inception_v3 import InceptionV3
+from keras import optimizers, layers, activations
+from keras import backend as K
+from keras.layers import Dense, GlobalAveragePooling2D, Input, MaxPooling2D, \
+    Activation, BatchNormalization, Conv2D, AveragePooling2D
+from keras.callbacks import EarlyStopping
+from tensorflow import set_random_seed
+from vis.utils import utils
+from vis.visualization import visualize_saliency
+from skimage.io import imread
+from skimage.transform import resize
+from sklearn.utils import shuffle
+from sklearn import metrics
+from sklearn.decomposition import PCA
+from sklearn.utils.extmath import softmax
+from json import dump, load
+from IPython.display import display, Markdown
+
+# Call ggplot2 code from this notebook
+%load_ext rpy2.ipython
+
+# We set a random seed to make the notebook results consistent
+RANDOM_SEED = 53715
+seed(RANDOM_SEED)
+set_random_seed(RANDOM_SEED)
+# Keras does not have good multithreading support for Windows
+# If the current OS is Windows, we do not use multiprocessing
+CUR_OS = platform.system()
+------------------
+
+[0;31m---------------------------------------------------------------------------[0m
+[0;31mModuleNotFoundError[0m                       Traceback (most recent call last)
+[0;32m<ipython-input-1-ae63421bf1cd>[0m in [0;36m<module>[0;34m[0m
+[1;32m      1[0m [0;32mimport[0m [0mnumpy[0m [0;32mas[0m [0mnp[0m[0;34m[0m[0;34m[0m[0m
+[0;32m----> 2[0;31m [0;32mimport[0m [0mcv2[0m[0;34m[0m[0;34m[0m[0m
+[0m[1;32m      3[0m [0;32mimport[0m [0mre[0m[0;34m[0m[0;34m[0m[0m
+[1;32m      4[0m [0;32mimport[0m [0mpandas[0m [0;32mas[0m [0mpd[0m[0;34m[0m[0;34m[0m[0m
+[1;32m      5[0m [0;32mimport[0m [0mos[0m[0;34m[0m[0;34m[0m[0m
+
+[0;31mModuleNotFoundError[0m: No module named 'cv2'
+ModuleNotFoundError: No module named 'cv2'
+
+",environment.yml
+13,1288,NPLinker/nplinker,notebooks/npclassscore_linking/analysis-Streptomyces_Salinispora.ipynb,canopus,collections; csv; matplotlib; nplinker; numpy; os; pandas; pickle; sys,,canopus,84,"ModuleNotFoundError: Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 100, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 121, in preprocess_cell
+    cell = self.execute_cell(cell, index, store_history=True)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/jupyter_core/utils/__init__.py"", line 98, in wrapped
+    return loop.run_until_complete(inner)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nest_asyncio.py"", line 90, in run_until_complete
+    return f.result()
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/asyncio/futures.py"", line 181, in result
+    raise self._exception
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/asyncio/tasks.py"", line 249, in __step
+    result = coro.send(None)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbclient/client.py"", line 1021, in async_execute_cell
+    await self._check_raise_for_error(cell, cell_index, exec_reply)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbclient/client.py"", line 915, in _check_raise_for_error
+    raise CellExecutionError.from_cell_and_msg(cell, exec_reply_content)
+nbclient.exceptions.CellExecutionError: An error occurred while executing the following cell:
+------------------
+import sys, csv, os
+# if running from clone of the git repo
+sys.path.append('../../src')
+
+# import the main NPLinker class. normally this all that's required to work
+# with NPLinker in a notebook environment
+import pickle
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from nplinker.nplinker import NPLinker
+from nplinker.nplinker import Spectrum
+from collections import Counter, defaultdict
+------------------
+
+[0;31m---------------------------------------------------------------------------[0m
+[0;31mModuleNotFoundError[0m                       Traceback (most recent call last)
+[0;32m/tmp/ipykernel_11880/4194896053.py[0m in [0;36m<module>[0;34m[0m
+[1;32m      9[0m [0;32mimport[0m [0mpandas[0m [0;32mas[0m [0mpd[0m[0;34m[0m[0;34m[0m[0m
+[1;32m     10[0m [0;32mimport[0m [0mmatplotlib[0m[0;34m.[0m[0mpyplot[0m [0;32mas[0m [0mplt[0m[0;34m[0m[0;34m[0m[0m
+[0;32m---> 11[0;31m [0;32mfrom[0m [0mnplinker[0m[0;34m.[0m[0mnplinker[0m [0;32mimport[0m [0mNPLinker[0m[0;34m[0m[0;34m[0m[0m
+[0m[1;32m     12[0m [0;32mfrom[0m [0mnplinker[0m[0;34m.[0m[0mnplinker[0m [0;32mimport[0m [0mSpectrum[0m[0;34m[0m[0;34m[0m[0m
+[1;32m     13[0m [0;32mfrom[0m [0mcollections[0m [0;32mimport[0m [0mCounter[0m[0;34m,[0m [0mdefaultdict[0m[0;34m[0m[0;34m[0m[0m
+
+[0;32m/beegfs/ti89cos/rerun/execution/f20e7afdaf033756a9711299162fc6d6207745/src/nplinker/nplinker.py[0m in [0;36m<module>[0;34m[0m
+[1;32m     20[0m [0;32mfrom[0m [0;34m.[0m[0mgenomics[0m [0;32mimport[0m [0mBGC[0m[0;34m[0m[0;34m[0m[0m
+[1;32m     21[0m [0;32mfrom[0m [0;34m.[0m[0mgenomics[0m [0;32mimport[0m [0mGCF[0m[0;34m[0m[0;34m[0m[0m
+[0;32m---> 22[0;31m [0;32mfrom[0m [0;34m.[0m[0mloader[0m [0;32mimport[0m [0mDatasetLoader[0m[0;34m[0m[0;34m[0m[0m
+[0m[1;32m     23[0m [0;32mfrom[0m [0;34m.[0m[0mlogconfig[0m [0;32mimport[0m [0mLogConfig[0m[0;34m[0m[0;34m[0m[0m
+[1;32m     24[0m [0;32mfrom[0m [0;34m.[0m[0mmetabolomics[0m [0;32mimport[0m [0mMolecularFamily[0m[0;34m[0m[0;34m[0m[0m
+
+[0;32m/beegfs/ti89cos/rerun/execution/f20e7afdaf033756a9711299162fc6d6207745/src/nplinker/loader.py[0m in [0;36m<module>[0;34m[0m
+[1;32m     19[0m [0;32mimport[0m [0mxml[0m[0;34m.[0m[0metree[0m[0;34m.[0m[0mElementTree[0m [0;32mas[0m [0mET[0m[0;34m[0m[0;34m[0m[0m
+[1;32m     20[0m [0;32mfrom[0m [0mnplinker[0m[0;34m.[0m[0mannotations[0m [0;32mimport[0m [0mload_annotations[0m[0;34m[0m[0;34m[0m[0m
+[0;32m---> 21[0;31m [0;32mfrom[0m [0mnplinker[0m[0;34m.[0m[0mclass_info[0m[0;34m.[0m[0mchem_classes[0m [0;32mimport[0m [0mChemClassPredictions[0m[0;34m[0m[0;34m[0m[0m
+[0m[1;32m     22[0m [0;32mfrom[0m [0mnplinker[0m[0;34m.[0m[0mclass_info[0m[0;34m.[0m[0mclass_matches[0m [0;32mimport[0m [0mClassMatches[0m[0;34m[0m[0;34m[0m[0m
+[1;32m     23[0m [0;32mfrom[0m [0mnplinker[0m[0;34m.[0m[0mclass_info[0m[0;34m.[0m[0mruncanopus[0m [0;32mimport[0m [0mrun_canopus[0m[0;34m[0m[0;34m[0m[0m
+
+[0;32m/beegfs/ti89cos/rerun/execution/f20e7afdaf033756a9711299162fc6d6207745/src/nplinker/class_info/chem_classes.py[0m in [0;36m<module>[0;34m[0m
+[1;32m     16[0m [0;32mimport[0m [0mos[0m[0;34m[0m[0;34m[0m[0m
+[1;32m     17[0m [0;32mfrom[0m [0mcollections[0m [0;32mimport[0m [0mCounter[0m[0;34m[0m[0;34m[0m[0m
+[0;32m---> 18[0;31m [0;32mfrom[0m [0mcanopus[0m [0;32mimport[0m [0mCanopus[0m[0;34m[0m[0;34m[0m[0m
+[0m[1;32m     19[0m [0;32mfrom[0m [0mcanopus[0m[0;34m.[0m[0mclassifications_to_gnps[0m [0;32mimport[0m [0manalyse_canopus[0m[0;34m[0m[0;34m[0m[0m
+[1;32m     20[0m [0;32mfrom[0m [0;34m.[0m[0;34m.[0m[0mlogconfig[0m [0;32mimport[0m [0mLogConfig[0m[0;34m[0m[0;34m[0m[0m
+
+[0;31mModuleNotFoundError[0m: No module named 'canopus'
+ModuleNotFoundError: No module named 'canopus'
+
+",pyproject.toml; requirements.txt; setup.py
+14,6298,SeldonIO/alibi,examples/kernel_shap_adult_lr.ipynb,shap,alibi; collections; functools; matplotlib; numpy; pandas; pickle; scipy; shap; sklearn,shap,,84,"ModuleNotFoundError: Traceback (most recent call last):
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbconvert/preprocessors/execute.py"", line 100, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbconvert/preprocessors/execute.py"", line 121, in preprocess_cell
+    cell = self.execute_cell(cell, index, store_history=True)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/jupyter_core/utils/__init__.py"", line 166, in wrapped
+    return loop.run_until_complete(inner)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/asyncio/base_events.py"", line 647, in run_until_complete
+    return future.result()
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbclient/client.py"", line 1021, in async_execute_cell
+    await self._check_raise_for_error(cell, cell_index, exec_reply)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbclient/client.py"", line 915, in _check_raise_for_error
+    raise CellExecutionError.from_cell_and_msg(cell, exec_reply_content)
+nbclient.exceptions.CellExecutionError: An error occurred while executing the following cell:
+------------------
+import shap
+shap.initjs()
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+
+from alibi.explainers import KernelShap
+from alibi.datasets import fetch_adult
+from scipy.special import logit
+from sklearn.compose import ColumnTransformer
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import accuracy_score, confusion_matrix, ConfusionMatrixDisplay
+from sklearn.model_selection import cross_val_score, train_test_split
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler, OneHotEncoder
+------------------
+
+[0;31m---------------------------------------------------------------------------[0m
+[0;31mModuleNotFoundError[0m                       Traceback (most recent call last)
+Cell [0;32mIn[2], line 1[0m
+[0;32m----> 1[0m [38;5;28;01mimport[39;00m [38;5;21;01mshap[39;00m
+[1;32m      2[0m shap[38;5;241m.[39minitjs()
+[1;32m      4[0m [38;5;28;01mimport[39;00m [38;5;21;01mmatplotlib[39;00m[38;5;21;01m.[39;00m[38;5;21;01mpyplot[39;00m [38;5;28;01mas[39;00m [38;5;21;01mplt[39;00m
+
+[0;31mModuleNotFoundError[0m: No module named 'shap'
+ModuleNotFoundError: No module named 'shap'
+
+",setup.cfg; setup.py; testing/requirements.txt
+15,2815,avsastry/modulome-workflow,5_characterize_iModulons/3_manual_iModulon_curation.ipynb,pymodulon,os; pymodulon,pymodulon,,83,"ModuleNotFoundError: Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbconvert/preprocessors/execute.py"", line 89, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbconvert/preprocessors/execute.py"", line 110, in preprocess_cell
+    cell = self.execute_cell(cell, index, store_history=True)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbclient/util.py"", line 84, in wrapped
+    return just_run(coro(*args, **kwargs))
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbclient/util.py"", line 62, in just_run
+    return loop.run_until_complete(coro)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/asyncio/base_events.py"", line 616, in run_until_complete
+    return future.result()
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbclient/client.py"", line 965, in async_execute_cell
+    await self._check_raise_for_error(cell, cell_index, exec_reply)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbclient/client.py"", line 862, in _check_raise_for_error
+    raise CellExecutionError.from_cell_and_msg(cell, exec_reply_content)
+nbclient.exceptions.CellExecutionError: An error occurred while executing the following cell:
+------------------
+from pymodulon.io import *
+from pymodulon.plotting import *
+from os import path
+------------------
+
+[0;31m---------------------------------------------------------------------------[0m
+[0;31mModuleNotFoundError[0m                       Traceback (most recent call last)
+Cell [0;32mIn[1], line 1[0m
+[0;32m----> 1[0m [38;5;28;01mfrom[39;00m [38;5;21;01mpymodulon[39;00m[38;5;21;01m.[39;00m[38;5;21;01mio[39;00m [38;5;28;01mimport[39;00m [38;5;241m*[39m
+[1;32m      2[0m [38;5;28;01mfrom[39;00m [38;5;21;01mpymodulon[39;00m[38;5;21;01m.[39;00m[38;5;21;01mplotting[39;00m [38;5;28;01mimport[39;00m [38;5;241m*[39m
+[1;32m      3[0m [38;5;28;01mfrom[39;00m [38;5;21;01mos[39;00m [38;5;28;01mimport[39;00m path
+
+[0;31mModuleNotFoundError[0m: No module named 'pymodulon'
+ModuleNotFoundError: No module named 'pymodulon'
+
+",1_download_metadata/Dockerfile; Dockerfile; environment.yaml; pyproject.toml
+16,3814,NREL/PV_ICE,docs/tutorials/12 - Evaluating Agent-Based-Modeling waste-management scenarios using PV ICE.ipynb,sklearn,PV_ICE; itertools; matplotlib; numpy; os; pandas; pathlib; plotly; sklearn; sys,sklearn,,81,"ModuleNotFoundError: Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbconvert/preprocessors/execute.py"", line 100, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbconvert/preprocessors/execute.py"", line 121, in preprocess_cell
+    cell = self.execute_cell(cell, index, store_history=True)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/jupyter_core/utils/__init__.py"", line 166, in wrapped
+    return loop.run_until_complete(inner)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/asyncio/base_events.py"", line 616, in run_until_complete
+    return future.result()
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbclient/client.py"", line 1021, in async_execute_cell
+    await self._check_raise_for_error(cell, cell_index, exec_reply)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbclient/client.py"", line 915, in _check_raise_for_error
+    raise CellExecutionError.from_cell_and_msg(cell, exec_reply_content)
+nbclient.exceptions.CellExecutionError: An error occurred while executing the following cell:
+------------------
+import PV_ICE
+import numpy as np
+import pandas as pd
+import os,sys
+from pathlib import Path
+import matplotlib.pyplot as plt
+from sklearn.linear_model import LinearRegression
+from itertools import chain
+import plotly.graph_objects as go
+import plotly.io as pio
+import plotly.express as px
+------------------
+
+[0;31m---------------------------------------------------------------------------[0m
+[0;31mModuleNotFoundError[0m                       Traceback (most recent call last)
+Cell [0;32mIn[1], line 7[0m
+[1;32m      5[0m [38;5;28;01mfrom[39;00m [38;5;21;01mpathlib[39;00m [38;5;28;01mimport[39;00m Path
+[1;32m      6[0m [38;5;28;01mimport[39;00m [38;5;21;01mmatplotlib[39;00m[38;5;21;01m.[39;00m[38;5;21;01mpyplot[39;00m [38;5;28;01mas[39;00m [38;5;21;01mplt[39;00m
+[0;32m----> 7[0m [38;5;28;01mfrom[39;00m [38;5;21;01msklearn[39;00m[38;5;21;01m.[39;00m[38;5;21;01mlinear_model[39;00m [38;5;28;01mimport[39;00m LinearRegression
+[1;32m      8[0m [38;5;28;01mfrom[39;00m [38;5;21;01mitertools[39;00m [38;5;28;01mimport[39;00m chain
+[1;32m      9[0m [38;5;28;01mimport[39;00m [38;5;21;01mplotly[39;00m[38;5;21;01m.[39;00m[38;5;21;01mgraph_objects[39;00m [38;5;28;01mas[39;00m [38;5;21;01mgo[39;00m
+
+[0;31mModuleNotFoundError[0m: No module named 'sklearn'
+ModuleNotFoundError: No module named 'sklearn'
+
+",pyproject.toml; requirements.txt; setup.cfg; setup.py
+17,2971,georgeoshardo/SyMBac,docs/source/examples/deep_learning/StarDist/stardist_predict_100x_oil.ipynb,csbdeep,__future__; csbdeep; glob; ipywidgets; joblib; matplotlib; natsort; numpy; os; pandas; scipy; seaborn; skimage; stardist; sys; tensorflow; tifffile; tqdm,csbdeep,,81,"ModuleNotFoundError: Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbconvert/preprocessors/execute.py"", line 100, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbconvert/preprocessors/execute.py"", line 121, in preprocess_cell
+    cell = self.execute_cell(cell, index, store_history=True)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/jupyter_core/utils/__init__.py"", line 166, in wrapped
+    return loop.run_until_complete(inner)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/asyncio/base_events.py"", line 616, in run_until_complete
+    return future.result()
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbclient/client.py"", line 1021, in async_execute_cell
+    await self._check_raise_for_error(cell, cell_index, exec_reply)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbclient/client.py"", line 915, in _check_raise_for_error
+    raise CellExecutionError.from_cell_and_msg(cell, exec_reply_content)
+nbclient.exceptions.CellExecutionError: An error occurred while executing the following cell:
+------------------
+from __future__ import print_function, unicode_literals, absolute_import, division
+import sys
+import numpy as np
+import matplotlib
+matplotlib.rcParams[""image.interpolation""] = None
+import matplotlib.pyplot as plt
+%matplotlib inline
+%config InlineBackend.figure_format = 'retina'
+
+from glob import glob
+from tifffile import imread, imsave
+from csbdeep.utils import Path, normalize
+from csbdeep.io import save_tiff_imagej_compatible
+
+from stardist import random_label_cmap, _draw_polygons, export_imagej_rois
+from stardist.models import StarDist2D
+
+np.random.seed(6)
+lbl_cmap = random_label_cmap()
+from ipywidgets import interactive, interact
+import os
+import pandas as pd
+from skimage.measure import regionprops_table
+import seaborn as sns
+from tqdm.notebook import tqdm
+from skimage.transform import resize
+import tensorflow as tf
+config = tf.compat.v1.ConfigProto()
+config.gpu_options.allow_growth = True
+session = tf.compat.v1.Session(config=config)
+from joblib import delayed, Parallel
+from scipy.signal import find_peaks
+from scipy.ndimage import gaussian_filter
+from natsort import natsorted
+from skimage.segmentation import clear_border, find_boundaries
+from skimage.morphology import opening, erosion
+from scipy.signal import find_peaks
+------------------
+
+[0;31m---------------------------------------------------------------------------[0m
+[0;31mModuleNotFoundError[0m                       Traceback (most recent call last)
+Cell [0;32mIn[1], line 12[0m
+[1;32m     10[0m [38;5;28;01mfrom[39;00m [38;5;21;01mglob[39;00m [38;5;28;01mimport[39;00m glob
+[1;32m     11[0m [38;5;28;01mfrom[39;00m [38;5;21;01mtifffile[39;00m [38;5;28;01mimport[39;00m imread, imsave
+[0;32m---> 12[0m [38;5;28;01mfrom[39;00m [38;5;21;01mcsbdeep[39;00m[38;5;21;01m.[39;00m[38;5;21;01mutils[39;00m [38;5;28;01mimport[39;00m Path, normalize
+[1;32m     13[0m [38;5;28;01mfrom[39;00m [38;5;21;01mcsbdeep[39;00m[38;5;21;01m.[39;00m[38;5;21;01mio[39;00m [38;5;28;01mimport[39;00m save_tiff_imagej_compatible
+[1;32m     15[0m [38;5;28;01mfrom[39;00m [38;5;21;01mstardist[39;00m [38;5;28;01mimport[39;00m random_label_cmap, _draw_polygons, export_imagej_rois
+
+[0;31mModuleNotFoundError[0m: No module named 'csbdeep'
+ModuleNotFoundError: No module named 'csbdeep'
+
+",docs/source/requirements.txt; setup.py
+18,12240,viluiz/gan,UQ-PredGAN/1.ReadCompress.ipynb,tensorflow,gzip; joblib; matplotlib; numpy; os; pandas; sklearn; sys; tensorflow,tensorflow,,80,"ModuleNotFoundError: Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 84, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 105, in preprocess_cell
+    cell = self.execute_cell(cell, index, store_history=True)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbclient/util.py"", line 84, in wrapped
+    return just_run(coro(*args, **kwargs))
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbclient/util.py"", line 62, in just_run
+    return loop.run_until_complete(coro)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/asyncio/base_events.py"", line 587, in run_until_complete
+    return future.result()
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbclient/client.py"", line 965, in async_execute_cell
+    await self._check_raise_for_error(cell, cell_index, exec_reply)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbclient/client.py"", line 862, in _check_raise_for_error
+    raise CellExecutionError.from_cell_and_msg(cell, exec_reply_content)
+nbclient.exceptions.CellExecutionError: An error occurred while executing the following cell:
+------------------
+# Python ≥3.5 is required
+import sys
+assert sys.version_info >= (3, 5)
+
+# Scikit-Learn ≥0.20 is required
+import sklearn
+assert sklearn.__version__ >= ""0.20""
+
+# TensorFlow ≥2.0 is required
+import tensorflow as tf
+from tensorflow import keras
+assert tf.__version__ >= ""2.0""
+
+# Common imports
+import numpy as np
+import os
+
+# To plot pretty figures
+%matplotlib inline
+import matplotlib as mpl
+import matplotlib.pyplot as plt
+mpl.rc('axes', labelsize=14)
+mpl.rc('xtick', labelsize=12)
+mpl.rc('ytick', labelsize=12)
+
+import pandas as pd
+import gzip
+------------------
+
+[0;31m---------------------------------------------------------------------------[0m
+[0;31mModuleNotFoundError[0m                       Traceback (most recent call last)
+[0;32m/tmp/ipykernel_128207/2988595855.py[0m in [0;36m<module>[0;34m[0m
+[1;32m      8[0m [0;34m[0m[0m
+[1;32m      9[0m [0;31m# TensorFlow ≥2.0 is required[0m[0;34m[0m[0;34m[0m[0;34m[0m[0m
+[0;32m---> 10[0;31m [0;32mimport[0m [0mtensorflow[0m [0;32mas[0m [0mtf[0m[0;34m[0m[0;34m[0m[0m
+[0m[1;32m     11[0m [0;32mfrom[0m [0mtensorflow[0m [0;32mimport[0m [0mkeras[0m[0;34m[0m[0;34m[0m[0m
+[1;32m     12[0m [0;32massert[0m [0mtf[0m[0;34m.[0m[0m__version__[0m [0;34m>=[0m [0;34m""2.0""[0m[0;34m[0m[0;34m[0m[0m
+
+[0;31mModuleNotFoundError[0m: No module named 'tensorflow'
+ModuleNotFoundError: No module named 'tensorflow'
+
+",DA-PredGAN/environment.yml; PredGAN/environment.yml; UQ-PredGAN/environment.yml; environment.yml
+19,17754,iomega/spec2vec_gnps_data_analysis,notebooks/iomega-extra-classical-spectra-similarities-performance-analysis-synthetic-data.ipynb,yaml,custom_functions; gensim; matchms; matplotlib; numpy; os; pickle; spec2vec; sys; time,,yaml,70,"ModuleNotFoundError: Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 100, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 121, in preprocess_cell
+    cell = self.execute_cell(cell, index, store_history=True)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/jupyter_core/utils/__init__.py"", line 98, in wrapped
+    return loop.run_until_complete(inner)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nest_asyncio.py"", line 90, in run_until_complete
+    return f.result()
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/asyncio/futures.py"", line 181, in result
+    raise self._exception
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/asyncio/tasks.py"", line 249, in __step
+    result = coro.send(None)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbclient/client.py"", line 1021, in async_execute_cell
+    await self._check_raise_for_error(cell, cell_index, exec_reply)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbclient/client.py"", line 915, in _check_raise_for_error
+    raise CellExecutionError.from_cell_and_msg(cell, exec_reply_content)
+nbclient.exceptions.CellExecutionError: An error occurred while executing the following cell:
+------------------
+import time
+import numpy as np
+from matchms import Spectrum, Scores
+
+n_peaks = 5000
+n_spectrums = 500
+
+spectrums = []
+for i in range(n_spectrums):
+    spectrums.append(Spectrum(mz=100.0 + 500.0 * np.sort(np.random.rand(n_peaks)),
+                              intensities=np.random.rand((n_peaks)),
+                              metadata={""precursor_mz"": 500.0}))
+------------------
+
+[0;31m---------------------------------------------------------------------------[0m
+[0;31mModuleNotFoundError[0m                       Traceback (most recent call last)
+[0;32m/tmp/ipykernel_129279/3353338604.py[0m in [0;36m<module>[0;34m[0m
+[1;32m      1[0m [0;32mimport[0m [0mtime[0m[0;34m[0m[0;34m[0m[0m
+[1;32m      2[0m [0;32mimport[0m [0mnumpy[0m [0;32mas[0m [0mnp[0m[0;34m[0m[0;34m[0m[0m
+[0;32m----> 3[0;31m [0;32mfrom[0m [0mmatchms[0m [0;32mimport[0m [0mSpectrum[0m[0;34m,[0m [0mScores[0m[0;34m[0m[0;34m[0m[0m
+[0m[1;32m      4[0m [0;34m[0m[0m
+[1;32m      5[0m [0mn_peaks[0m [0;34m=[0m [0;36m5000[0m[0;34m[0m[0;34m[0m[0m
+
+[0;32m~/anaconda3/envs/work/lib/python3.7/site-packages/matchms/__init__.py[0m in [0;36m<module>[0;34m[0m
+[1;32m      5[0m [0;32mfrom[0m [0;34m.[0m[0mlogging_functions[0m [0;32mimport[0m [0m_init_logger[0m[0;34m,[0m [0mset_matchms_logger_level[0m[0;34m[0m[0;34m[0m[0m
+[1;32m      6[0m [0;32mfrom[0m [0;34m.[0m[0mMetadata[0m [0;32mimport[0m [0mMetadata[0m[0;34m[0m[0;34m[0m[0m
+[0;32m----> 7[0;31m [0;32mfrom[0m [0;34m.[0m[0mPipeline[0m [0;32mimport[0m [0mPipeline[0m[0;34m[0m[0;34m[0m[0m
+[0m[1;32m      8[0m [0;32mfrom[0m [0;34m.[0m[0mScores[0m [0;32mimport[0m [0mScores[0m[0;34m[0m[0;34m[0m[0m
+[1;32m      9[0m [0;32mfrom[0m [0;34m.[0m[0mSpectrum[0m [0;32mimport[0m [0mSpectrum[0m[0;34m[0m[0;34m[0m[0m
+
+[0;32m~/anaconda3/envs/work/lib/python3.7/site-packages/matchms/Pipeline.py[0m in [0;36m<module>[0;34m[0m
+[1;32m      3[0m [0;32mfrom[0m [0mcollections[0m [0;32mimport[0m [0mOrderedDict[0m[0;34m[0m[0;34m[0m[0m
+[1;32m      4[0m [0;32mfrom[0m [0mdatetime[0m [0;32mimport[0m [0mdatetime[0m[0;34m[0m[0;34m[0m[0m
+[0;32m----> 5[0;31m [0;32mimport[0m [0myaml[0m[0;34m[0m[0;34m[0m[0m
+[0m[1;32m      6[0m [0;32mfrom[0m [0mtqdm[0m [0;32mimport[0m [0mtqdm[0m[0;34m[0m[0;34m[0m[0m
+[1;32m      7[0m [0;32mimport[0m [0mmatchms[0m[0;34m.[0m[0mfiltering[0m [0;32mas[0m [0mmsfilters[0m[0;34m[0m[0;34m[0m[0m
+
+[0;31mModuleNotFoundError[0m: No module named 'yaml'
+ModuleNotFoundError: No module named 'yaml'
+
+",setup.py
+20,22480,mtinti/wor_turnover,Figure_Paper_def.ipynb,utilities,Bio; gc; goatools; matplotlib; numpy; os; pandas; pickle; random; re; scipy; seaborn; tqdm; utilities; warnings,utilities,,70,"ModuleNotFoundError: Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.6/site-packages/nbconvert/preprocessors/execute.py"", line 405, in preprocess
+    nb, resources = super(ExecutePreprocessor, self).preprocess(nb, resources)
+  File ""run_notebook.py"", line 37, in preprocess
+    nb.cells[index], resources, index
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.6/site-packages/nbconvert/preprocessors/execute.py"", line 448, in preprocess_cell
+    raise CellExecutionError.from_cell_and_msg(cell, out)
+nbconvert.preprocessors.execute.CellExecutionError: An error occurred while executing the following cell:
+------------------
+#import library
+from tqdm import tqdm_notebook
+#computing
+import os
+import pandas as pd
+import numpy as np
+from scipy import stats
+import seaborn as sns
+
+#plotting
+import matplotlib.pyplot as plt
+import matplotlib
+#some ad-hoc scripts
+from utilities.utilities import print_result, clean_id, clean
+import warnings
+import pickle
+#exponential decay fit
+def exp_dec_model(x, N0, tau, offset):
+    return N0 * np.exp( - x / tau ) + offset
+
+#liner fitting function
+def lin_fit(x, slope, intercept):
+    return intercept + x*slope
+
+
+plt.style.use('ggplot')
+#import pyvenny
+current_palette = sns.color_palette()
+sns.palplot(current_palette)
+
+def grab(indata):
+    temp_id = None
+    temp_desc = None
+    for item in indata.split(';'):
+        if 'ID' in item:
+            temp_id = item.split('=')[1]
+        if 'description' in item:
+            temp_desc = item.split('=')[1].replace('%2C','')
+    
+    return temp_id, temp_desc
+    
+with open('ids_dict_bsf.pickle', 'rb') as f:
+    # The protocol version used is detected automatically, so we do not
+    # have to specify it.
+    ids_dict = pickle.load(f)
+
+
+gff = pd.read_table('indata/genome/TriTrypDB-41_TbruceiTREU927.gff', header=None)
+desc_diz = {}
+for n in gff.iloc[:,-1]:
+    temp = grab(n)
+    desc_diz[temp[0]]=temp[1]
+
+#test
+for item in ids_dict['Tb927.5.4450']:
+    print (item, desc_diz[item] )
+
+------------------
+
+[0;31m---------------------------------------------------------------------------[0m
+[0;31mModuleNotFoundError[0m                       Traceback (most recent call last)
+[0;32m<ipython-input-1-b83e5272dc77>[0m in [0;36m<module>[0;34m[0m
+[1;32m     12[0m [0;32mimport[0m [0mmatplotlib[0m[0;34m[0m[0;34m[0m[0m
+[1;32m     13[0m [0;31m#some ad-hoc scripts[0m[0;34m[0m[0;34m[0m[0;34m[0m[0m
+[0;32m---> 14[0;31m [0;32mfrom[0m [0mutilities[0m[0;34m.[0m[0mutilities[0m [0;32mimport[0m [0mprint_result[0m[0;34m,[0m [0mclean_id[0m[0;34m,[0m [0mclean[0m[0;34m[0m[0;34m[0m[0m
+[0m[1;32m     15[0m [0;32mimport[0m [0mwarnings[0m[0;34m[0m[0;34m[0m[0m
+[1;32m     16[0m [0;32mimport[0m [0mpickle[0m[0;34m[0m[0;34m[0m[0m
+
+[0;31mModuleNotFoundError[0m: No module named 'utilities'
+ModuleNotFoundError: No module named 'utilities'
+
+",environment.yaml
+21,17658,MetabolicEngineeringGroupCBMA/Silva_et_al_2020,notebooks/pLBL3_XI.ipynb,pydna,Bio; pydna,pydna,,68,"ModuleNotFoundError: Traceback (most recent call last):
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbconvert/preprocessors/execute.py"", line 89, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbconvert/preprocessors/execute.py"", line 110, in preprocess_cell
+    cell = self.execute_cell(cell, index, store_history=True)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbclient/util.py"", line 84, in wrapped
+    return just_run(coro(*args, **kwargs))
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbclient/util.py"", line 62, in just_run
+    return loop.run_until_complete(coro)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/asyncio/base_events.py"", line 647, in run_until_complete
+    return future.result()
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbclient/client.py"", line 965, in async_execute_cell
+    await self._check_raise_for_error(cell, cell_index, exec_reply)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbclient/client.py"", line 862, in _check_raise_for_error
+    raise CellExecutionError.from_cell_and_msg(cell, exec_reply_content)
+nbclient.exceptions.CellExecutionError: An error occurred while executing the following cell:
+------------------
+from pydna.all import *
+------------------
+
+[0;31m---------------------------------------------------------------------------[0m
+[0;31mModuleNotFoundError[0m                       Traceback (most recent call last)
+Cell [0;32mIn[1], line 1[0m
+[0;32m----> 1[0m [38;5;28;01mfrom[39;00m [38;5;21;01mpydna[39;00m[38;5;21;01m.[39;00m[38;5;21;01mall[39;00m [38;5;28;01mimport[39;00m [38;5;241m*[39m
+
+[0;31mModuleNotFoundError[0m: No module named 'pydna'
+ModuleNotFoundError: No module named 'pydna'
+
+",environment.yml
+22,12112,zarr-developers/zarr-python,notebooks/store_benchmark.ipynb,zarr,bsddb3; dask; dbm; lmdb; numpy; os; shutil; zarr,zarr,,66,"ModuleNotFoundError: Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.6/site-packages/nbconvert/preprocessors/execute.py"", line 405, in preprocess
+    nb, resources = super(ExecutePreprocessor, self).preprocess(nb, resources)
+  File ""run_notebook.py"", line 37, in preprocess
+    nb.cells[index], resources, index
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.6/site-packages/nbconvert/preprocessors/execute.py"", line 448, in preprocess_cell
+    raise CellExecutionError.from_cell_and_msg(cell, out)
+nbconvert.preprocessors.execute.CellExecutionError: An error occurred while executing the following cell:
+------------------
+import zarr
+zarr.__version__
+------------------
+
+[0;31m---------------------------------------------------------------------------[0m
+[0;31mModuleNotFoundError[0m                       Traceback (most recent call last)
+[0;32m<ipython-input-1-eb4bd370f5fd>[0m in [0;36m<module>[0;34m[0m
+[0;32m----> 1[0;31m [0;32mimport[0m [0mzarr[0m[0;34m[0m[0;34m[0m[0m
+[0m[1;32m      2[0m [0mzarr[0m[0;34m.[0m[0m__version__[0m[0;34m[0m[0;34m[0m[0m
+
+[0;31mModuleNotFoundError[0m: No module named 'zarr'
+ModuleNotFoundError: No module named 'zarr'
+
+",environment.yml; pyproject.toml
+23,24297,Qiskit/qiskit-tutorial,tutorials/operators/01_operator_flow.ipynb,qiskit,math; numpy; qiskit,qiskit,,65,"ModuleNotFoundError: Traceback (most recent call last):
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbconvert/preprocessors/execute.py"", line 89, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbconvert/preprocessors/execute.py"", line 110, in preprocess_cell
+    cell = self.execute_cell(cell, index, store_history=True)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbclient/util.py"", line 84, in wrapped
+    return just_run(coro(*args, **kwargs))
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbclient/util.py"", line 62, in just_run
+    return loop.run_until_complete(coro)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/asyncio/base_events.py"", line 647, in run_until_complete
+    return future.result()
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbclient/client.py"", line 965, in async_execute_cell
+    await self._check_raise_for_error(cell, cell_index, exec_reply)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbclient/client.py"", line 862, in _check_raise_for_error
+    raise CellExecutionError.from_cell_and_msg(cell, exec_reply_content)
+nbclient.exceptions.CellExecutionError: An error occurred while executing the following cell:
+------------------
+from qiskit.opflow import I, X, Y, Z
+print(I, X, Y, Z)
+------------------
+
+[0;31m---------------------------------------------------------------------------[0m
+[0;31mModuleNotFoundError[0m                       Traceback (most recent call last)
+Cell [0;32mIn[1], line 1[0m
+[0;32m----> 1[0m [38;5;28;01mfrom[39;00m [38;5;21;01mqiskit[39;00m[38;5;21;01m.[39;00m[38;5;21;01mopflow[39;00m [38;5;28;01mimport[39;00m I, X, Y, Z
+[1;32m      2[0m [38;5;28mprint[39m(I, X, Y, Z)
+
+[0;31mModuleNotFoundError[0m: No module named 'qiskit'
+ModuleNotFoundError: No module named 'qiskit'
+
+",environment.yml; requirements-dev.txt
+24,3890,urbangrammarai/spatial_signatures,esda/fua.ipynb,geopandas,download; geopandas; matplotlib; numpy; pandas; seaborn; tobler; urbangrammar_graphics,geopandas,,64,"ModuleNotFoundError: Traceback (most recent call last):
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbconvert/preprocessors/execute.py"", line 89, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbconvert/preprocessors/execute.py"", line 110, in preprocess_cell
+    cell = self.execute_cell(cell, index, store_history=True)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbclient/util.py"", line 84, in wrapped
+    return just_run(coro(*args, **kwargs))
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbclient/util.py"", line 62, in just_run
+    return loop.run_until_complete(coro)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/asyncio/base_events.py"", line 647, in run_until_complete
+    return future.result()
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbclient/client.py"", line 965, in async_execute_cell
+    await self._check_raise_for_error(cell, cell_index, exec_reply)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbclient/client.py"", line 862, in _check_raise_for_error
+    raise CellExecutionError.from_cell_and_msg(cell, exec_reply_content)
+nbclient.exceptions.CellExecutionError: An error occurred while executing the following cell:
+------------------
+import geopandas
+import pandas
+import tobler
+
+from download import download
+
+tobler.__version__
+------------------
+
+[0;31m---------------------------------------------------------------------------[0m
+[0;31mModuleNotFoundError[0m                       Traceback (most recent call last)
+Cell [0;32mIn[1], line 1[0m
+[0;32m----> 1[0m [38;5;28;01mimport[39;00m [38;5;21;01mgeopandas[39;00m
+[1;32m      2[0m [38;5;28;01mimport[39;00m [38;5;21;01mpandas[39;00m
+[1;32m      3[0m [38;5;28;01mimport[39;00m [38;5;21;01mtobler[39;00m
+
+[0;31mModuleNotFoundError[0m: No module named 'geopandas'
+ModuleNotFoundError: No module named 'geopandas'
+
+",docker/Dockerfile; environment.yml
+25,3321,gawthrop/Advection22,Advection.ipynb,control,AB_abg; BondGraphTools; IPython; PK_abg; Pipe_abg; Pool_abg; RE_abg; control; csv; importlib; matplotlib; modularBondGraph; numpy; os; splitRE_abg; splitREos_abg; splitREp_abg; splitReos_abg; splitRep_abg; stoich; stoichBondGraph; svgBondGraph,control,,62,"ModuleNotFoundError: Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbconvert/preprocessors/execute.py"", line 89, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbconvert/preprocessors/execute.py"", line 110, in preprocess_cell
+    cell = self.execute_cell(cell, index, store_history=True)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbclient/util.py"", line 84, in wrapped
+    return just_run(coro(*args, **kwargs))
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbclient/util.py"", line 62, in just_run
+    return loop.run_until_complete(coro)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/asyncio/base_events.py"", line 616, in run_until_complete
+    return future.result()
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbclient/client.py"", line 965, in async_execute_cell
+    await self._check_raise_for_error(cell, cell_index, exec_reply)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbclient/client.py"", line 862, in _check_raise_for_error
+    raise CellExecutionError.from_cell_and_msg(cell, exec_reply_content)
+nbclient.exceptions.CellExecutionError: An error occurred while executing the following cell:
+------------------
+import numpy as np
+import matplotlib.pyplot as plt
+import IPython.display as disp
+
+## Control toolbox
+import control as con
+## Bond graph tools
+import BondGraphTools as bgt
+print('BondGraphTools version', bgt.version)
+## Stoichiometric analysis
+import stoich as st
+## SVG bg representation conversion
+import svgBondGraph as sbg
+## Modular bond graphs
+import modularBondGraph as mbg
+## Stoichiometric conversion
+import stoichBondGraph as stbg
+## Allow reloading of modules
+import importlib as imp
+
+## CSV reader etc
+import csv
+from os.path import exists
+
+## Set quiet=False for verbose output
+quiet = True
+
+## Plot parameters
+lw = 5
+
+## Optional plotting
+Plotting = False
+def Savefig(plotname):
+    if Plotting:
+        plt.savefig(plotname)
+------------------
+
+[0;31m---------------------------------------------------------------------------[0m
+[0;31mModuleNotFoundError[0m                       Traceback (most recent call last)
+Cell [0;32mIn[1], line 6[0m
+[1;32m      3[0m [38;5;28;01mimport[39;00m [38;5;21;01mIPython[39;00m[38;5;21;01m.[39;00m[38;5;21;01mdisplay[39;00m [38;5;28;01mas[39;00m [38;5;21;01mdisp[39;00m
+[1;32m      5[0m [38;5;66;03m## Control toolbox[39;00m
+[0;32m----> 6[0m [38;5;28;01mimport[39;00m [38;5;21;01mcontrol[39;00m [38;5;28;01mas[39;00m [38;5;21;01mcon[39;00m
+[1;32m      7[0m [38;5;66;03m## Bond graph tools[39;00m
+[1;32m      8[0m [38;5;28;01mimport[39;00m [38;5;21;01mBondGraphTools[39;00m [38;5;28;01mas[39;00m [38;5;21;01mbgt[39;00m
+
+[0;31mModuleNotFoundError[0m: No module named 'control'
+ModuleNotFoundError: No module named 'control'
+
+",environment.yml
+26,20768,KULL-Centre/papers,2020/ABSURDer-kummerer-orioli-et-al-2020/paper_figures.ipynb,mdtraj,ABSURDer; matplotlib; mdtraj; numpy; pickle; scipy,mdtraj,,61,"ModuleNotFoundError: Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 84, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 105, in preprocess_cell
+    cell = self.execute_cell(cell, index, store_history=True)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbclient/util.py"", line 84, in wrapped
+    return just_run(coro(*args, **kwargs))
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbclient/util.py"", line 62, in just_run
+    return loop.run_until_complete(coro)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/asyncio/base_events.py"", line 587, in run_until_complete
+    return future.result()
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbclient/client.py"", line 965, in async_execute_cell
+    await self._check_raise_for_error(cell, cell_index, exec_reply)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbclient/client.py"", line 862, in _check_raise_for_error
+    raise CellExecutionError.from_cell_and_msg(cell, exec_reply_content)
+nbclient.exceptions.CellExecutionError: An error occurred while executing the following cell:
+------------------
+import ABSURDer as absurder
+import numpy as np
+import matplotlib.pyplot as plt
+import pickle
+import scipy.stats as scs
+import mdtraj as md
+------------------
+
+[0;31m---------------------------------------------------------------------------[0m
+[0;31mModuleNotFoundError[0m                       Traceback (most recent call last)
+[0;32m/tmp/ipykernel_191605/713732110.py[0m in [0;36m<module>[0;34m[0m
+[1;32m      4[0m [0;32mimport[0m [0mpickle[0m[0;34m[0m[0;34m[0m[0m
+[1;32m      5[0m [0;32mimport[0m [0mscipy[0m[0;34m.[0m[0mstats[0m [0;32mas[0m [0mscs[0m[0;34m[0m[0;34m[0m[0m
+[0;32m----> 6[0;31m [0;32mimport[0m [0mmdtraj[0m [0;32mas[0m [0mmd[0m[0;34m[0m[0;34m[0m[0m
+[0m
+[0;31mModuleNotFoundError[0m: No module named 'mdtraj'
+ModuleNotFoundError: No module named 'mdtraj'
+
+",2021/CG-IDPs-Tesei-et-al/environment.yml; 2021/ML-variants-Hoie-et-al/environment.yml; 2022/CG-cutoffs-Tesei-et-al/environment.yml
+27,18471,sysbio-curie/ICI,Supp_mat_jupyter_notebook_model_analysis.ipynb,ginsim,biolqm; colomoto_jupyter; ginsim; itertools; maboss; matplotlib; numpy; pandas; seaborn,ginsim,,61,"ModuleNotFoundError: Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 84, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 105, in preprocess_cell
+    cell = self.execute_cell(cell, index, store_history=True)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbclient/util.py"", line 84, in wrapped
+    return just_run(coro(*args, **kwargs))
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbclient/util.py"", line 62, in just_run
+    return loop.run_until_complete(coro)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/asyncio/base_events.py"", line 587, in run_until_complete
+    return future.result()
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbclient/client.py"", line 965, in async_execute_cell
+    await self._check_raise_for_error(cell, cell_index, exec_reply)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbclient/client.py"", line 862, in _check_raise_for_error
+    raise CellExecutionError.from_cell_and_msg(cell, exec_reply_content)
+nbclient.exceptions.CellExecutionError: An error occurred while executing the following cell:
+------------------
+%matplotlib inline
+import numpy as np
+#import matplotlib.pyplot as plt
+import seaborn as sns; sns.set()
+
+# Set up working environment for CoLoMoTo
+import ginsim
+import biolqm
+import maboss
+from colomoto_jupyter import tabulate # for fixpoint table display
+from itertools import combinations # for iterating over sets
+import matplotlib.pyplot as plt # for modifying plots
+import pandas as pd # for the visualization of lists of states
+------------------
+
+[0;31m---------------------------------------------------------------------------[0m
+[0;31mModuleNotFoundError[0m                       Traceback (most recent call last)
+[0;32m/tmp/ipykernel_221868/2096702674.py[0m in [0;36m<module>[0;34m[0m
+[1;32m      5[0m [0;34m[0m[0m
+[1;32m      6[0m [0;31m# Set up working environment for CoLoMoTo[0m[0;34m[0m[0;34m[0m[0;34m[0m[0m
+[0;32m----> 7[0;31m [0;32mimport[0m [0mginsim[0m[0;34m[0m[0;34m[0m[0m
+[0m[1;32m      8[0m [0;32mimport[0m [0mbiolqm[0m[0;34m[0m[0;34m[0m[0m
+[1;32m      9[0m [0;32mimport[0m [0mmaboss[0m[0;34m[0m[0;34m[0m[0m
+
+[0;31mModuleNotFoundError[0m: No module named 'ginsim'
+ModuleNotFoundError: No module named 'ginsim'
+
+",Dockerfile
+28,17355,IBM/wntrac,code/analysis/wntrac_descriptive_statistics-maksph.ipynb,seaborn,calendar; datetime; io; matplotlib; mpl_toolkits; numpy; os; pandas; requests; seaborn; warnings; zipfile,seaborn,,60,"ModuleNotFoundError: Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 100, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 121, in preprocess_cell
+    cell = self.execute_cell(cell, index, store_history=True)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/jupyter_core/utils/__init__.py"", line 98, in wrapped
+    return loop.run_until_complete(inner)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nest_asyncio.py"", line 90, in run_until_complete
+    return f.result()
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/asyncio/futures.py"", line 181, in result
+    raise self._exception
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/asyncio/tasks.py"", line 249, in __step
+    result = coro.send(None)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbclient/client.py"", line 1021, in async_execute_cell
+    await self._check_raise_for_error(cell, cell_index, exec_reply)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbclient/client.py"", line 915, in _check_raise_for_error
+    raise CellExecutionError.from_cell_and_msg(cell, exec_reply_content)
+nbclient.exceptions.CellExecutionError: An error occurred while executing the following cell:
+------------------
+import matplotlib as mpl
+import matplotlib.pyplot as plt
+import seaborn as sns
+import numpy as np
+import pandas as pd
+from datetime import datetime, timedelta
+import os
+import calendar
+import requests, io, zipfile
+from io import BytesIO
+import warnings
+warnings.filterwarnings(""ignore"")
+%matplotlib inline
+%config InlineBackend.figure_format = 'svg'
+plt.style.use('ggplot')
+
+mpl.rcParams['font.size'] = 14.0
+mpl.rcParams[""font.weight""] = ""bold""
+mpl.rcParams[""axes.labelweight""] = ""bold""
+------------------
+
+[0;31m---------------------------------------------------------------------------[0m
+[0;31mModuleNotFoundError[0m                       Traceback (most recent call last)
+[0;32m/tmp/ipykernel_455539/2222278775.py[0m in [0;36m<module>[0;34m[0m
+[1;32m      1[0m [0;32mimport[0m [0mmatplotlib[0m [0;32mas[0m [0mmpl[0m[0;34m[0m[0;34m[0m[0m
+[1;32m      2[0m [0;32mimport[0m [0mmatplotlib[0m[0;34m.[0m[0mpyplot[0m [0;32mas[0m [0mplt[0m[0;34m[0m[0;34m[0m[0m
+[0;32m----> 3[0;31m [0;32mimport[0m [0mseaborn[0m [0;32mas[0m [0msns[0m[0;34m[0m[0;34m[0m[0m
+[0m[1;32m      4[0m [0;32mimport[0m [0mnumpy[0m [0;32mas[0m [0mnp[0m[0;34m[0m[0;34m[0m[0m
+[1;32m      5[0m [0;32mimport[0m [0mpandas[0m [0;32mas[0m [0mpd[0m[0;34m[0m[0;34m[0m[0m
+
+[0;31mModuleNotFoundError[0m: No module named 'seaborn'
+ModuleNotFoundError: No module named 'seaborn'
+
+",code/curator/Dockerfile; code/curator/requirements.txt; code/environment.yml
+29,107,csabaiBio/RBD-AlphaFold2-structures-and-phenotypic-information,SARS-CoV-2-RBD_DMS_Omicron/process_ccs_Wuhan_Hu_1.ipynb,alignparse,IPython; alignparse; collections; dms_variants; math; numpy; os; pandas; plotnine; re; time; warnings; yaml,alignparse,,56,"ModuleNotFoundError: Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbconvert/preprocessors/execute.py"", line 89, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbconvert/preprocessors/execute.py"", line 110, in preprocess_cell
+    cell = self.execute_cell(cell, index, store_history=True)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbclient/util.py"", line 84, in wrapped
+    return just_run(coro(*args, **kwargs))
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbclient/util.py"", line 62, in just_run
+    return loop.run_until_complete(coro)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/asyncio/base_events.py"", line 616, in run_until_complete
+    return future.result()
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbclient/client.py"", line 965, in async_execute_cell
+    await self._check_raise_for_error(cell, cell_index, exec_reply)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbclient/client.py"", line 862, in _check_raise_for_error
+    raise CellExecutionError.from_cell_and_msg(cell, exec_reply_content)
+nbclient.exceptions.CellExecutionError: An error occurred while executing the following cell:
+------------------
+import collections
+import math
+import os
+import re
+import time
+import warnings
+
+import alignparse
+import alignparse.ccs
+from alignparse.constants import CBPALETTE
+import alignparse.minimap2
+import alignparse.targets
+import alignparse.consensus
+
+import dms_variants
+import dms_variants.codonvarianttable
+import dms_variants.plotnine_themes
+import dms_variants.utils
+
+from IPython.display import display, HTML
+
+import numpy
+
+import pandas as pd
+
+from plotnine import *
+
+import yaml
+------------------
+
+[0;31m---------------------------------------------------------------------------[0m
+[0;31mModuleNotFoundError[0m                       Traceback (most recent call last)
+Cell [0;32mIn[2], line 8[0m
+[1;32m      5[0m [38;5;28;01mimport[39;00m [38;5;21;01mtime[39;00m
+[1;32m      6[0m [38;5;28;01mimport[39;00m [38;5;21;01mwarnings[39;00m
+[0;32m----> 8[0m [38;5;28;01mimport[39;00m [38;5;21;01malignparse[39;00m
+[1;32m      9[0m [38;5;28;01mimport[39;00m [38;5;21;01malignparse[39;00m[38;5;21;01m.[39;00m[38;5;21;01mccs[39;00m
+[1;32m     10[0m [38;5;28;01mfrom[39;00m [38;5;21;01malignparse[39;00m[38;5;21;01m.[39;00m[38;5;21;01mconstants[39;00m [38;5;28;01mimport[39;00m CBPALETTE
+
+[0;31mModuleNotFoundError[0m: No module named 'alignparse'
+ModuleNotFoundError: No module named 'alignparse'
+
+",SARS-CoV-2-RBD_DMS_Omicron/environment.yml
+30,15678,CoXPath/CoXPath,analysis/3.2.1_analysis.ipynb,statsmodels,collections; getpass; itertools; json; matplotlib; network_utils; numpy; ora; os; pandas; pyobo; seaborn; sys; time; tqdm,,statsmodels,55,"ModuleNotFoundError: Traceback (most recent call last):
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbconvert/preprocessors/execute.py"", line 100, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbconvert/preprocessors/execute.py"", line 121, in preprocess_cell
+    cell = self.execute_cell(cell, index, store_history=True)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/jupyter_core/utils/__init__.py"", line 166, in wrapped
+    return loop.run_until_complete(inner)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/asyncio/base_events.py"", line 647, in run_until_complete
+    return future.result()
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbclient/client.py"", line 1021, in async_execute_cell
+    await self._check_raise_for_error(cell, cell_index, exec_reply)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.9/site-packages/nbclient/client.py"", line 915, in _check_raise_for_error
+    raise CellExecutionError.from_cell_and_msg(cell, exec_reply_content)
+nbclient.exceptions.CellExecutionError: An error occurred while executing the following cell:
+------------------
+import getpass
+import json
+import os
+import sys
+import time
+from collections import Counter
+from itertools import chain
+
+import matplotlib as mpl
+import matplotlib.pyplot as plt
+import numpy as np
+import ora
+import pandas as pd
+import pyobo
+import seaborn as sns
+from network_utils import create_network_from_edge_file, edge_file_path, load_interactome, most_common, least_common, \
+    identify_hub_genes, venn_d, above_cutoff, below_cutoff, get_genes_in_overlap, get_top_x_genes_in_overlap, \
+    node_intersection_from_doid_list, load_STRING, load_HIPPIE
+from tqdm import tqdm
+------------------
+
+[0;31m---------------------------------------------------------------------------[0m
+[0;31mModuleNotFoundError[0m                       Traceback (most recent call last)
+Cell [0;32mIn[1], line 12[0m
+[1;32m     10[0m [38;5;28;01mimport[39;00m [38;5;21;01mmatplotlib[39;00m[38;5;21;01m.[39;00m[38;5;21;01mpyplot[39;00m [38;5;28;01mas[39;00m [38;5;21;01mplt[39;00m
+[1;32m     11[0m [38;5;28;01mimport[39;00m [38;5;21;01mnumpy[39;00m [38;5;28;01mas[39;00m [38;5;21;01mnp[39;00m
+[0;32m---> 12[0m [38;5;28;01mimport[39;00m [38;5;21;01mora[39;00m
+[1;32m     13[0m [38;5;28;01mimport[39;00m [38;5;21;01mpandas[39;00m [38;5;28;01mas[39;00m [38;5;21;01mpd[39;00m
+[1;32m     14[0m [38;5;28;01mimport[39;00m [38;5;21;01mpyobo[39;00m
+
+File [0;32m/beegfs/ti89cos/rerun/execution/6a792884ab4e89ec51d6ea69a789c89e4359d0/analysis/ora.py:12[0m
+[1;32m     10[0m [38;5;28;01mimport[39;00m [38;5;21;01mpandas[39;00m [38;5;28;01mas[39;00m [38;5;21;01mpd[39;00m
+[1;32m     11[0m [38;5;28;01mfrom[39;00m [38;5;21;01mscipy[39;00m[38;5;21;01m.[39;00m[38;5;21;01mstats[39;00m [38;5;28;01mimport[39;00m fisher_exact
+[0;32m---> 12[0m [38;5;28;01mfrom[39;00m [38;5;21;01mstatsmodels[39;00m[38;5;21;01m.[39;00m[38;5;21;01mstats[39;00m[38;5;21;01m.[39;00m[38;5;21;01mmultitest[39;00m [38;5;28;01mimport[39;00m multipletests
+[1;32m     13[0m [38;5;28;01mimport[39;00m [38;5;21;01mpyobo[39;00m
+[1;32m     15[0m logger [38;5;241m=[39m logging[38;5;241m.[39mgetLogger([38;5;18m__name__[39m)
+
+[0;31mModuleNotFoundError[0m: No module named 'statsmodels'
+ModuleNotFoundError: No module named 'statsmodels'
+
+",requirements.txt

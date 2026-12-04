@@ -179,7 +179,15 @@ class JupyterKernelAdapter:
         )
 
         try:
-            self._run_coro(km.start_kernel(cwd=cwd, env=dict(env), stdin=subprocess.DEVNULL))
+            self._run_coro(
+                km.start_kernel(
+                    cwd=cwd,
+                    env=dict(env),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            )
             self._km = km
             self._kernel_pid = self._extract_pid(km)
 

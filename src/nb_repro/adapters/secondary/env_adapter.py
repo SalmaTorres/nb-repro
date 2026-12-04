@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.metadata as importlib_metadata
 import json
 import os
 import re
@@ -11,11 +10,9 @@ import subprocess
 import sys
 import venv
 from pathlib import Path
-from packaging.requirements import InvalidRequirement, Requirement
-
 from nb_repro.domain.models import KernelExecutionError
 
-_MIN_PYTHON = (3, 12)
+_MIN_KERNEL_PYTHON = (3, 6)
 
 
 def _normalize_dist_name(name: str) -> str:
@@ -52,16 +49,110 @@ def _probe_python_version(executable: str) -> tuple[int, int, int] | None:
     return (int(parts[0]), int(parts[1]), int(parts[2]))
 
 
+def _run_json_query(
+    python_executable: str, code: str, *, timeout: float = 10.0
+) -> object | None:
+    """Run a query in the target interpreter; None means its result is unavailable."""
+    try:
+        proc = subprocess.run(
+            [python_executable, "-c", code],
+            env=_isolated_probe_env(),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        return json.loads(proc.stdout)
+    except (TypeError, ValueError):
+        return None
+
+
 def _venv_python_path(venv_path: Path) -> Path:
     if os.name == "nt":
         return venv_path / "Scripts" / "python.exe"
     return venv_path / "bin" / "python"
 
 
-def _venv_site_packages(venv_path: Path, py_version: tuple[int, int, int]) -> Path:
-    if os.name == "nt":
-        return venv_path / "Lib" / "site-packages"
-    return venv_path / "lib" / f"python{py_version[0]}.{py_version[1]}" / "site-packages"
+def _windows_launcher_interpreters(launcher: str) -> tuple[str, ...]:
+    """Return executable paths listed by the Windows py launcher."""
+    try:
+        proc = subprocess.run(
+            [launcher, "-0p"], capture_output=True, text=True, timeout=5, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ()
+    if proc.returncode != 0:
+        return ()
+    paths: list[str] = []
+    for line in proc.stdout.splitlines():
+        match = re.search(r'(?i)(?:[A-Z]:\\|\\\\).+?\\pythonw?\.exe', line)
+        if match:
+            paths.append(match.group(0).strip('"'))
+    return tuple(paths)
+
+
+def _classify_ipykernel_install_failure(errors: list[tuple[str, str]]) -> str:
+    """Classify only clear pip diagnostics; ambiguous failures stay generic."""
+    combined = "\n".join(message.lower() for _attempt, message in errors)
+    online_messages = "\n".join(
+        message.lower() for attempt, message in errors if attempt == "online"
+    )
+    if "timed out" in combined or "timeout" in combined or any(
+        marker in online_messages
+        for marker in (
+            "temporary failure in name resolution",
+            "name or service not known",
+            "network is unreachable",
+            "connection refused",
+            "connection reset",
+            "connectionerror",
+            "connecttimeout",
+            "readtimeout",
+            "max retries exceeded",
+            "could not fetch url",
+            "certificate_verify_failed",
+        )
+    ):
+        return "ipykernel_install_network_error"
+    if any(
+        marker in combined
+        for marker in (
+            "permission denied",
+            "access is denied",
+            "access denied",
+            "no module named pip",
+            "externally-managed-environment",
+            "could not install packages due to an oserror",
+            "could not start pip",
+            "no such file or directory",
+        )
+    ):
+        return "ipykernel_install_environment_error"
+    if any(
+        marker in online_messages
+        for marker in (
+            "requires a different python",
+            "requires-python",
+            "requires python",
+            "require a different python",
+        )
+    ):
+        return "ipykernel_requires_python_incompatible"
+    if any(
+        marker in online_messages
+        for marker in (
+            "no matching distribution found",
+            "could not find a version that satisfies the requirement",
+            "no matching versions",
+        )
+    ):
+        return "ipykernel_no_compatible_binary"
+    return "ipykernel_installation_failed"
 
 
 class LocalEnvironmentAdapter:
@@ -79,18 +170,35 @@ class LocalEnvironmentAdapter:
         self,
         target_version: tuple[int, int, int] | None = None,
     ) -> tuple[tuple[str, tuple[int, int, int]], ...]:
-        """Discover local Python 3.12+ executables and their probed versions."""
+        """Discover Python 3.6+ interpreters available for notebook kernels."""
         raw_candidates: list[str] = [sys.executable]
         base_exe = getattr(sys, "_base_executable", None)
         if isinstance(base_exe, str) and base_exe:
             raw_candidates.append(base_exe)
 
-        for cmd_name in ("python3.12", "python3.13", "python3.14", "python3", "python"):
+        for cmd_name in ("python3", "python"):
             found = shutil.which(cmd_name)
             if found:
                 raw_candidates.append(found)
 
+        # Include versioned executables from PATH without baking in a maximum
+        # minor version, so future Python releases remain discoverable.
+        for path_entry in os.environ.get("PATH", "").split(os.pathsep):
+            if path_entry:
+                try:
+                    raw_candidates.extend(
+                        str(candidate)
+                        for candidate in Path(path_entry).glob("python3.*")
+                        if candidate.is_file()
+                        and re.fullmatch(r"python3\.\d+(?:\.exe)?", candidate.name, re.IGNORECASE)
+                    )
+                except OSError:
+                    continue
+
         if os.name == "nt":
+            launcher = shutil.which("py")
+            if launcher:
+                raw_candidates.extend(_windows_launcher_interpreters(launcher))
             search_roots: list[Path] = []
             for env_var in ("LOCALAPPDATA", "ProgramFiles"):
                 base_dir = os.environ.get(env_var)
@@ -115,13 +223,13 @@ class LocalEnvironmentAdapter:
             seen_resolved.add(resolved)
 
             version = _probe_python_version(str(path_obj))
-            if version is None or version[:2] < _MIN_PYTHON:
+            if version is None or version[0] != 3 or version[1] < _MIN_KERNEL_PYTHON[1]:
                 continue
 
             if target_version is not None:
-                if version[0] != target_version[0] or version[1] < target_version[1]:
+                if version[:2] != target_version[:2]:
                     continue
-                exact_minor_rank = 0 if version[1] == target_version[1] else 1
+                exact_minor_rank = 0
             else:
                 exact_minor_rank = 0
 
@@ -134,7 +242,7 @@ class LocalEnvironmentAdapter:
         self,
         target_version: tuple[int, int, int] | None = None,
     ) -> tuple[str, ...]:
-        """Discover local Python 3.12+ executables compatible with target_version."""
+        """Discover Python 3.6+ interpreters, optionally requiring an exact minor."""
         return tuple(exe for exe, _ver in self.discover_python_candidates(target_version))
 
     def create_isolated_venv(
@@ -145,18 +253,15 @@ class LocalEnvironmentAdapter:
     ) -> str:
         """Create an isolated venv with ipykernel available and return its Python path."""
         venv_path = Path(venv_dir)
-        base_exe = python_executable or getattr(sys, "_base_executable", None) or sys.executable
-        if Path(base_exe).resolve() == Path(sys.executable).resolve():
+        if python_executable is None:
             base_exe = getattr(sys, "_base_executable", None) or sys.executable
-
-        if Path(base_exe).resolve() == Path(sys.executable).resolve():
             try:
                 venv.create(venv_path, with_pip=True, system_site_packages=False)
             except subprocess.CalledProcessError:
                 venv.create(venv_path, with_pip=False, system_site_packages=False)
         else:
             subprocess.run(
-                [base_exe, "-m", "venv", str(venv_path)],
+                [python_executable, "-m", "venv", str(venv_path)],
                 capture_output=True,
                 text=True,
                 check=True,
@@ -173,24 +278,39 @@ class LocalEnvironmentAdapter:
         pip_env["VIRTUAL_ENV"] = str(venv_path)
         pip_env["PIP_REQUIRE_VIRTUALENV"] = "1"
 
-        # 1. Try offline cached binary wheels first
-        subprocess.run(
-            [
-                str(venv_python),
-                "-m",
-                "pip",
-                "install",
-                "--no-index",
-                "--only-binary=:all:",
-                "--quiet",
-                "ipykernel",
-            ],
-            env=pip_env,
-            capture_output=True,
-            text=True,
-            timeout=max(10.0, network_timeout),
-            check=False,
-        )
+        # Let pip's resolver for the selected interpreter choose an ipykernel
+        # release and dependency set whose Requires-Python constraints fit it.
+        # Binary-only mode preserves the existing no-source-build policy.
+        install_errors: list[tuple[str, str]] = []
+
+        # 1. Try offline cached binary wheels first.
+        try:
+            offline_result = subprocess.run(
+                [
+                    str(venv_python),
+                    "-m",
+                    "pip",
+                    "install",
+                    "--no-index",
+                    "--only-binary=:all:",
+                    "--quiet",
+                    "ipykernel",
+                ],
+                env=pip_env,
+                capture_output=True,
+                text=True,
+                timeout=max(10.0, network_timeout),
+                check=False,
+            )
+            if offline_result.returncode != 0:
+                install_errors.append((
+                    "offline",
+                    (offline_result.stderr or offline_result.stdout or "offline pip install failed").strip(),
+                ))
+        except subprocess.TimeoutExpired:
+            install_errors.append(("offline", "offline pip install timed out"))
+        except OSError as exc:
+            install_errors.append(("offline", f"could not start pip: {exc}"))
         if self._has_ipykernel(str(venv_python)):
             return str(venv_python)
 
@@ -198,7 +318,7 @@ class LocalEnvironmentAdapter:
         if network_timeout > 0:
             pip_timeout = str(max(1, int(round(network_timeout))))
             try:
-                subprocess.run(
+                online_result = subprocess.run(
                     [
                         str(venv_python),
                         "-m",
@@ -218,23 +338,27 @@ class LocalEnvironmentAdapter:
                     timeout=network_timeout + 5.0,
                     check=False,
                 )
+                if online_result.returncode != 0:
+                    install_errors.append(
+                        (
+                            "online",
+                            (online_result.stderr or online_result.stdout or "online pip install failed").strip(),
+                        )
+                    )
             except subprocess.TimeoutExpired:
-                pass
+                install_errors.append(("online", "online pip install timed out"))
+            except OSError as exc:
+                install_errors.append(("online", f"could not start pip: {exc}"))
             if self._has_ipykernel(str(venv_python)):
                 return str(venv_python)
 
-        # 3. Offline fallback without host site-packages leakage:
-        # copy ONLY ipykernel's own runtime closure into venv's site-packages (no .pth files).
-        venv_ver = _probe_python_version(str(venv_python))
-        host_ver = self.get_host_python_version()
-        if venv_ver is not None and venv_ver[:2] == host_ver[:2]:
-            sp_dir = _venv_site_packages(venv_path, venv_ver)
-            if self._provision_ipykernel_closure_from_host(sp_dir):
-                if self._has_ipykernel(str(venv_python)):
-                    return str(venv_python)
-
+        error_code = _classify_ipykernel_install_failure(install_errors)
+        details = " | ".join(f"{attempt}: {message}" for attempt, message in install_errors)
         raise KernelExecutionError(
-            "Unable to provision ipykernel inside isolated venv."
+            f"{error_code}: pip could not install ipykernel in the selected interpreter. "
+            "Requires-Python and dependencies are evaluated by that interpreter's pip "
+            "resolver; source distributions are disabled. Original pip output: "
+            + (details or "no pip diagnostic was captured")
         )
 
     def build_clean_env(self, venv_dir: str, workdir: str) -> dict[str, str]:
@@ -262,91 +386,93 @@ class LocalEnvironmentAdapter:
 
         return clean_env
 
-    def get_python_version(self, python_executable: str) -> tuple[int, int, int]:
-        """Probe (major, minor, micro) version of python_executable."""
-        version = _probe_python_version(python_executable)
-        if version is None:
-            return self.get_host_python_version()
-        return version
+    def get_python_version(
+        self, python_executable: str
+    ) -> tuple[int, int, int] | None:
+        """Probe the target version; return None if that interpreter cannot be queried."""
+        return _probe_python_version(python_executable)
 
-    def get_stdlib_modules(self, python_executable: str) -> frozenset[str]:
-        """Query sys.stdlib_module_names from the target Python interpreter."""
-        proc = subprocess.run(
-            [
-                python_executable,
-                "-c",
-                "import json, sys; print(json.dumps(sorted(sys.stdlib_module_names)))",
-            ],
-            env=_isolated_probe_env(),
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
+    def get_stdlib_modules(
+        self, python_executable: str
+    ) -> frozenset[str] | None:
+        """Query the target stdlib, enumerating its own stdlib paths before Python 3.10."""
+        code = """
+import json, sys
+if hasattr(sys, 'stdlib_module_names'):
+    names = set(sys.stdlib_module_names)
+else:
+    import os, pkgutil, sysconfig
+    names = set(sys.builtin_module_names)
+    paths = sysconfig.get_paths()
+    roots = {paths.get('stdlib'), paths.get('platstdlib'), sysconfig.get_config_var('DESTSHARED')}
+    if os.name == 'nt':
+        roots.add(os.path.join(sys.prefix, 'DLLs'))
+    for root in roots:
+        if root and os.path.isdir(root):
+            names.update(module.name for module in pkgutil.iter_modules([root]))
+print(json.dumps(sorted(names)))
+"""
+        parsed = _run_json_query(python_executable, code)
+        if isinstance(parsed, list) and all(isinstance(name, str) for name in parsed):
+            return frozenset(parsed)
+        return None
+
+    def get_wheel_tags(self, python_executable: str) -> tuple[str, ...] | None:
+        """Query ordered wheel tags from the target; never substitute host tags."""
+        parsed = _run_json_query(
+            python_executable,
+            "import json; from packaging.tags import sys_tags; print(json.dumps([str(t) for t in sys_tags()]))",
         )
-        if proc.returncode == 0:
-            try:
-                parsed = json.loads(proc.stdout)
-                if isinstance(parsed, list):
-                    return frozenset(str(m) for m in parsed)
-            except ValueError:
-                pass
-        return frozenset(sys.stdlib_module_names)
+        if isinstance(parsed, list) and all(isinstance(tag, str) for tag in parsed):
+            return tuple(parsed)
+        return None
 
-    def get_wheel_tags(self, python_executable: str) -> tuple[str, ...]:
-        """Query ordered PEP 425/600 wheel tags supported by python_executable."""
-        proc = subprocess.run(
-            [
-                python_executable,
-                "-c",
-                "import json; from packaging.tags import sys_tags; print(json.dumps([str(t) for t in sys_tags()]))",
-            ],
-            env=_isolated_probe_env(),
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-        if proc.returncode == 0:
-            try:
-                parsed = json.loads(proc.stdout)
-                if isinstance(parsed, list) and parsed:
-                    return tuple(str(t) for t in parsed)
-            except ValueError:
-                pass
-        from packaging.tags import sys_tags
-
-        return tuple(str(t) for t in sys_tags())
-
-    def get_installed_packages(self, python_executable: str) -> dict[str, str]:
-        """Return normalized installed package names and versions in the target venv."""
-        proc = subprocess.run(
-            [
-                python_executable,
-                "-c",
-                (
-                    "import importlib.metadata as m, json; "
-                    "print(json.dumps({(d.metadata.get('Name') or ''): d.version "
-                    "for d in m.distributions() if d.metadata.get('Name')}))"
-                ),
-            ],
-            env=_isolated_probe_env(),
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-        if proc.returncode == 0:
-            try:
-                parsed = json.loads(proc.stdout)
-                if isinstance(parsed, dict):
-                    return {
-                        _normalize_dist_name(str(k)): str(v)
-                        for k, v in parsed.items()
-                        if k
-                    }
-            except ValueError:
-                pass
-        return {}
+    def get_installed_packages(
+        self, python_executable: str
+    ) -> dict[str, str] | None:
+        """Return target distributions; scan installed metadata on Python 3.6–3.7."""
+        code = r"""
+import json
+try:
+    import importlib.metadata as metadata
+except ImportError:
+    import glob, os, sys
+    from email.parser import Parser
+    packages = {}
+    for root in dict.fromkeys(p for p in sys.path if p and os.path.isdir(p)):
+        patterns = (os.path.join(root, '*.dist-info', 'METADATA'),
+                    os.path.join(root, '*.egg-info', 'PKG-INFO'),
+                    os.path.join(root, '*.egg-info'))
+        for pattern in patterns:
+            for filename in glob.glob(pattern):
+                if os.path.isdir(filename):
+                    filename = os.path.join(filename, 'PKG-INFO')
+                if not os.path.isfile(filename):
+                    continue
+                try:
+                    with open(filename, encoding='utf-8', errors='replace') as stream:
+                        headers = Parser().parsestr(stream.read())
+                except (IOError, OSError):
+                    continue
+                name, version = headers.get('Name'), headers.get('Version')
+                if name and version:
+                    packages[name] = version
+else:
+    packages = {(d.metadata.get('Name') or ''): d.version
+                for d in metadata.distributions() if d.metadata.get('Name')}
+print(json.dumps(packages))
+"""
+        parsed = _run_json_query(python_executable, code)
+        if isinstance(parsed, dict) and all(
+            isinstance(name, str) and isinstance(version, str)
+            for name, version in parsed.items()
+        ):
+            return {
+                _normalize_dist_name(name): version
+                for name, version in parsed.items()
+                if name
+            }
+        return None
 
     def install_wheel_package(
         self,
@@ -406,106 +532,3 @@ class LocalEnvironmentAdapter:
             check=False,
         )
         return proc.returncode == 0
-
-    @staticmethod
-    def _iter_dist_requirements(
-        dist: importlib_metadata.Distribution,
-    ) -> list[Requirement]:
-        requirements = []
-
-        for raw_req in dist.requires or []:
-            try:
-                req = Requirement(raw_req)
-            except InvalidRequirement:
-                continue
-
-            if req.marker is not None and not req.marker.evaluate():
-                continue
-
-            requirements.append(req)
-
-        return requirements
-
-    def _provision_ipykernel_closure_from_host(
-        self, target_site_packages: Path
-    ) -> bool:
-        """Copy ipykernel and its validated transitive runtime dependencies."""
-
-        dist_by_name: dict[str, importlib_metadata.Distribution] = {}
-
-        for dist in importlib_metadata.distributions():
-            name = dist.metadata.get("Name")
-            if name:
-                dist_by_name.setdefault(_normalize_dist_name(name), dist)
-
-        if "ipykernel" not in dist_by_name:
-            return False
-
-        queue = ["ipykernel"]
-        visited: set[str] = set()
-        distributions_to_copy = []
-
-        # Phase 1: validate the complete dependency closure.
-        while queue:
-            current = queue.pop(0)
-
-            if current in visited:
-                continue
-
-            dist = dist_by_name.get(current)
-            if dist is None:
-                return False
-
-            visited.add(current)
-            distributions_to_copy.append(dist)
-
-            for requirement in self._iter_dist_requirements(dist):
-                dep_name = _normalize_dist_name(requirement.name)
-                dep_dist = dist_by_name.get(dep_name)
-
-                if dep_dist is None:
-                    return False
-
-                if not requirement.specifier.contains(
-                    dep_dist.version,
-                    prereleases=True,
-                ):
-                    return False
-
-                if dep_name not in visited:
-                    queue.append(dep_name)
-
-        # Phase 2: copy only after successful validation.
-        target_site_packages.mkdir(parents=True, exist_ok=True)
-        resolved_target = target_site_packages.resolve()
-
-        for dist in distributions_to_copy:
-            for rel_file in dist.files or ():
-                rel_parts = rel_file.parts
-
-                if (
-                    not rel_parts
-                    or rel_parts[0] == ".."
-                    or rel_parts[0] == "__pycache__"
-                ):
-                    continue
-
-                if "__pycache__" in rel_parts or rel_file.suffix == ".pyc":
-                    continue
-
-                src_path = Path(dist.locate_file(rel_file))
-
-                if not src_path.is_file():
-                    continue
-
-                dst_path = (target_site_packages / rel_file).resolve()
-
-                if not dst_path.is_relative_to(resolved_target):
-                    continue
-
-                dst_path.parent.mkdir(parents=True, exist_ok=True)
-
-                if not dst_path.exists():
-                    shutil.copy2(src_path, dst_path)
-
-        return True

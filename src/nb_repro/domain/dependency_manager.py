@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from enum import Enum, auto
 from typing import Any
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
@@ -194,20 +195,30 @@ def evaluate_module_origin(
     )
 
 
+class _RequiresPythonStatus(Enum):
+    UNSPECIFIED = auto()
+    COMPATIBLE = auto()
+    INCOMPATIBLE = auto()
+    INVALID = auto()
+
+
 def _is_requires_python_compatible(
     requires_python: str | None,
     target_python_version: tuple[int, int, int],
-) -> bool:
+) -> _RequiresPythonStatus:
+    """Classify Requires-Python; absent metadata leaves tag matching as the evidence."""
     if not requires_python or not requires_python.strip():
-        return True
+        return _RequiresPythonStatus.UNSPECIFIED
     try:
         spec = SpecifierSet(requires_python.strip())
     except InvalidSpecifier:
-        return False
+        return _RequiresPythonStatus.INVALID
     target_str = (
         f"{target_python_version[0]}.{target_python_version[1]}.{target_python_version[2]}"
     )
-    return spec.contains(target_str, prereleases=True)
+    if spec.contains(target_str, prereleases=True):
+        return _RequiresPythonStatus.COMPATIBLE
+    return _RequiresPythonStatus.INCOMPATIBLE
 
 
 def select_compatible_wheel(
@@ -219,42 +230,79 @@ def select_compatible_wheel(
 ) -> WheelSelectionResult:
     """Deterministically select the highest compatible non-yanked binary wheel."""
     releases = metadata.get("releases")
-    if not isinstance(releases, Mapping) or not releases:
+    if not isinstance(releases, Mapping):
+        return WheelSelectionResult(selected=None, reason="invalid_metadata")
+    if not releases:
         return WheelSelectionResult(
             selected=None,
             reason="no_releases_found",
         )
 
     info = metadata.get("info")
-    default_req_py = info.get("requires_python") if isinstance(info, Mapping) else None
+    info_version: Version | None = None
+    info_req_py: object | None = None
+    if isinstance(info, Mapping):
+        try:
+            if info.get("version") is not None:
+                info_version = Version(str(info["version"]))
+        except InvalidVersion:
+            info_version = None
+        raw_info_req = info.get("requires_python")
+        info_req_py = raw_info_req
     tag_rank_map = {tag: idx for idx, tag in enumerate(supported_tags)}
     canonical_pkg = canonicalize_name(package_name)
 
     evaluated_releases = 0
     evaluated_files = 0
+    valid_wheels = 0
+    python_compatible_wheels = 0
+    python_incompatible_wheels = 0
+    saw_source = False
+    saw_any_file = False
+    invalid_metadata = False
     compatible: list[tuple[Version, int, str, WheelCandidate]] = []
     compatible_ver_strs: set[str] = set()
 
-    has_python_incompatible_wheel = False
-
     for ver_str, files in releases.items():
-        if not isinstance(files, Sequence) or isinstance(files, (str, bytes)):
-            continue
         evaluated_releases += 1
         try:
             parsed_ver = Version(str(ver_str))
         except InvalidVersion:
+            invalid_metadata = True
             continue
         if parsed_ver.is_prerelease or parsed_ver.is_devrelease:
             continue
 
+        if not isinstance(files, Sequence) or isinstance(files, (str, bytes)):
+            invalid_metadata = True
+            continue
         for file_info in files:
             if not isinstance(file_info, Mapping):
+                invalid_metadata = True
                 continue
             evaluated_files += 1
             if file_info.get("yanked", False):
                 continue
-            if file_info.get("packagetype") != "bdist_wheel":
+            file_type = file_info.get("packagetype")
+            if file_type == "sdist":
+                source_hashes = file_info.get("digests")
+                source_sha256 = (
+                    str(source_hashes.get("sha256") or "")
+                    if isinstance(source_hashes, Mapping)
+                    else ""
+                )
+                if (
+                    not file_info.get("filename")
+                    or not file_info.get("url")
+                    or not _SHA256_RE.match(source_sha256)
+                ):
+                    invalid_metadata = True
+                    continue
+                saw_source = True
+                saw_any_file = True
+                continue
+            if file_type != "bdist_wheel":
+                invalid_metadata = True
                 continue
 
             filename = str(file_info.get("filename") or "")
@@ -262,18 +310,46 @@ def select_compatible_wheel(
             digests = file_info.get("digests")
             sha256 = str(digests.get("sha256") or "") if isinstance(digests, Mapping) else ""
             if not filename.lower().endswith(".whl") or not url or not _SHA256_RE.match(sha256):
+                invalid_metadata = True
                 continue
-
-            req_py = file_info.get("requires_python")
-            effective_req_py = req_py if isinstance(req_py, str) and req_py.strip() else (
-                default_req_py if isinstance(default_req_py, str) else None
-            )
             try:
-                wheel_dist, _wheel_ver, _build, wheel_tags = parse_wheel_filename(filename)
+                wheel_dist, wheel_ver, _build, wheel_tags = parse_wheel_filename(filename)
             except InvalidWheelFilename:
+                invalid_metadata = True
                 continue
             if canonicalize_name(wheel_dist) != canonical_pkg:
+                invalid_metadata = True
                 continue
+            if wheel_ver != parsed_ver:
+                invalid_metadata = True
+                continue
+
+            saw_any_file = True
+            valid_wheels += 1
+            raw_req_py = file_info.get("requires_python")
+            if (
+                raw_req_py is None
+                or (isinstance(raw_req_py, str) and not raw_req_py.strip())
+            ) and info_version == parsed_ver:
+                raw_req_py = info_req_py
+            if raw_req_py is not None and not isinstance(raw_req_py, str):
+                invalid_metadata = True
+                continue
+            effective_req_py = (
+                raw_req_py.strip()
+                if isinstance(raw_req_py, str) and raw_req_py.strip()
+                else None
+            )
+            req_status = _is_requires_python_compatible(
+                effective_req_py, target_python_version
+            )
+            if req_status is _RequiresPythonStatus.INVALID:
+                invalid_metadata = True
+                continue
+            if req_status is _RequiresPythonStatus.INCOMPATIBLE:
+                python_incompatible_wheels += 1
+                continue
+            python_compatible_wheels += 1
 
             matching_ranks = [
                 tag_rank_map[str(tag)]
@@ -281,10 +357,6 @@ def select_compatible_wheel(
                 if str(tag) in tag_rank_map
             ]
             if not matching_ranks:
-                continue
-
-            if not _is_requires_python_compatible(effective_req_py, target_python_version):
-                has_python_incompatible_wheel = True
                 continue
 
             best_rank = min(matching_ranks)
@@ -305,13 +377,21 @@ def select_compatible_wheel(
             compatible_ver_strs.add(str(parsed_ver))
 
     if not compatible:
+        if invalid_metadata:
+            reason = "invalid_or_insufficient_metadata"
+        elif valid_wheels and not python_compatible_wheels and python_incompatible_wheels:
+            reason = "incompatible_python_version"
+        elif python_compatible_wheels:
+            reason = "no_compatible_wheel"
+        elif valid_wheels == 0 and saw_source and not invalid_metadata:
+            reason = "source_distribution_only"
+        elif valid_wheels == 0 and not saw_any_file and not invalid_metadata:
+            reason = "release_without_usable_files"
+        else:
+            reason = "release_without_usable_files"
         return WheelSelectionResult(
             selected=None,
-            reason=(
-                "incompatible_python_version"
-                if has_python_incompatible_wheel
-                else "no_compatible_wheel"
-            ),
+            reason=reason,
             evaluated_releases=evaluated_releases,
             evaluated_files=evaluated_files,
         )

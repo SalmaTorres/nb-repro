@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from io import BytesIO
 from typing import Any
 
 import pytest
 
 from nb_repro.application.orchestrator import ReproducibilityOrchestrator
+from nb_repro.adapters.secondary import pypi_adapter
+from nb_repro.adapters.secondary.pypi_adapter import PyPIRegistryAdapter
 from nb_repro.domain.dependency_manager import (
     evaluate_module_origin,
     select_compatible_wheel,
@@ -23,6 +26,7 @@ from nb_repro.domain.models import (
     DocumentReport,
     ExecutionStatus,
     InconsistencyCategory,
+    InvalidRegistryMetadataError,
     NotebookDoc,
     RegistryLookupError,
     ResolutionStatus,
@@ -96,6 +100,18 @@ class TestExceptionClassifier:
             executed_outputs=(CellOutput(output_type="error", ename="ModuleNotFoundError", evalue="No module named 'x'"),),
         )
         assert classify_first_failed_cell((preexisting,)) is None
+
+
+def _make_test_wheel_file(version: str, requires_python: str | None = None) -> dict[str, Any]:
+    record: dict[str, Any] = {
+        "filename": f"pkg-{version}-py3-none-any.whl",
+        "packagetype": "bdist_wheel",
+        "url": f"https://example.test/pkg-{version}.whl",
+        "digests": {"sha256": "a" * 64},
+    }
+    if requires_python is not None:
+        record["requires_python"] = requires_python
+    return record
 
 
 class TestDependencyMappingAndWheelSelection:
@@ -242,6 +258,272 @@ class TestDependencyMappingAndWheelSelection:
         )
         assert no_match.selected is None
         assert no_match.reason == "no_compatible_wheel"
+
+    def test_old_release_uses_its_file_metadata_not_latest_requires_python(self) -> None:
+        metadata = {
+            "info": {"name": "pkg", "version": "2.0.0", "requires_python": ">=3.9"},
+            "releases": {
+                "1.0.0": [_make_test_wheel_file("1.0.0")],
+                "2.0.0": [_make_test_wheel_file("2.0.0", ">=3.9")],
+            },
+        }
+
+        result = select_compatible_wheel(
+            metadata,
+            package_name="pkg",
+            target_python_version=(3, 6, 15),
+            supported_tags=("py3-none-any",),
+        )
+
+        assert result.selected is not None
+        assert result.selected.version == "1.0.0"
+        assert result.selected.requires_python is None
+
+    def test_requires_python_is_evaluated_per_release(self) -> None:
+        metadata = {
+            "info": {"name": "pkg", "version": "2.0.0", "requires_python": ">=3.9"},
+            "releases": {
+                "1.0.0": [_make_test_wheel_file("1.0.0", ">=3.6")],
+                "2.0.0": [_make_test_wheel_file("2.0.0", ">=3.9")],
+            },
+        }
+
+        result = select_compatible_wheel(
+            metadata,
+            package_name="pkg",
+            target_python_version=(3, 8, 18),
+            supported_tags=("py3-none-any",),
+        )
+
+        assert result.selected is not None
+        assert result.selected.version == "1.0.0"
+
+    def test_matching_info_requires_python_allows_target_python(self) -> None:
+        result = select_compatible_wheel(
+            {
+                "info": {"name": "pkg", "version": "1.0.0", "requires_python": ">=3.6"},
+                "releases": {"1.0.0": [_make_test_wheel_file("1.0.0")]},
+            },
+            package_name="pkg",
+            target_python_version=(3, 8, 18),
+            supported_tags=("py3-none-any",),
+        )
+
+        assert result.selected is not None
+        assert result.selected.requires_python == ">=3.6"
+
+    def test_matching_info_requires_python_rejects_target_python(self) -> None:
+        result = select_compatible_wheel(
+            {
+                "info": {"name": "pkg", "version": "1.0.0", "requires_python": ">=3.9"},
+                "releases": {"1.0.0": [_make_test_wheel_file("1.0.0")]},
+            },
+            package_name="pkg",
+            target_python_version=(3, 8, 18),
+            supported_tags=("py3-none-any",),
+        )
+
+        assert result.selected is None
+        assert result.reason == "incompatible_python_version"
+
+    def test_matching_info_requires_python_fills_empty_wheel_field(self) -> None:
+        result = select_compatible_wheel(
+            {
+                "info": {"name": "pkg", "version": "1.0.0", "requires_python": ">=3.6"},
+                "releases": {"1.0.0": [_make_test_wheel_file("1.0.0", "")]},
+            },
+            package_name="pkg",
+            target_python_version=(3, 8, 18),
+            supported_tags=("py3-none-any",),
+        )
+
+        assert result.selected is not None
+        assert result.selected.requires_python == ">=3.6"
+
+    def test_matching_info_with_invalid_requires_python_rejects_wheel(self) -> None:
+        result = select_compatible_wheel(
+            {
+                "info": {
+                    "name": "pkg",
+                    "version": "1.0.0",
+                    "requires_python": ">=not-a-version",
+                },
+                "releases": {"1.0.0": [_make_test_wheel_file("1.0.0")]},
+            },
+            package_name="pkg",
+            target_python_version=(3, 8, 18),
+            supported_tags=("py3-none-any",),
+        )
+
+        assert result.selected is None
+        assert result.reason == "invalid_or_insufficient_metadata"
+
+    @pytest.mark.parametrize("requires_python", [None, ""])
+    def test_wheel_without_requires_python_uses_compatible_tags(
+        self, requires_python: str | None
+    ) -> None:
+        result = select_compatible_wheel(
+            {"releases": {"1.0.0": [_make_test_wheel_file("1.0.0", requires_python)]}},
+            package_name="pkg",
+            target_python_version=(3, 6, 15),
+            supported_tags=("py3-none-any",),
+        )
+
+        assert result.selected is not None
+        assert result.selected.requires_python is None
+
+    def test_wheel_filename_version_must_match_release(self) -> None:
+        bad = _make_test_wheel_file("1.0.0")
+        bad["filename"] = "pkg-2.0.0-py3-none-any.whl"
+        result = select_compatible_wheel(
+            {"releases": {"1.0.0": [bad]}},
+            package_name="pkg",
+            target_python_version=(3, 9, 0),
+            supported_tags=("py3-none-any",),
+        )
+        assert result.selected is None
+        assert result.reason == "invalid_or_insufficient_metadata"
+
+    def test_invalid_wheel_does_not_block_valid_wheel_in_same_release(self) -> None:
+        invalid = _make_test_wheel_file("1.0.0")
+        invalid["filename"] = "pkg-2.0.0-py3-none-any.whl"
+        result = select_compatible_wheel(
+            {"releases": {"1.0.0": [invalid, _make_test_wheel_file("1.0.0")]}},
+            package_name="pkg",
+            target_python_version=(3, 9, 0),
+            supported_tags=("py3-none-any",),
+        )
+        assert result.selected is not None
+        assert result.selected.version == "1.0.0"
+
+    def test_invalid_release_does_not_block_valid_wheel_in_another_release(self) -> None:
+        invalid = _make_test_wheel_file("1.0.0")
+        invalid["filename"] = "pkg-9.0.0-py3-none-any.whl"
+        result = select_compatible_wheel(
+            {"releases": {"1.0.0": [invalid], "2.0.0": [_make_test_wheel_file("2.0.0")]}},
+            package_name="pkg",
+            target_python_version=(3, 9, 0),
+            supported_tags=("py3-none-any",),
+        )
+        assert result.selected is not None
+        assert result.selected.version == "2.0.0"
+
+    def test_invalid_metadata_takes_priority_over_tag_mismatch(self) -> None:
+        incompatible_tags = _make_test_wheel_file("1.0.0")
+        incompatible_tags["filename"] = "pkg-1.0.0-cp311-cp311-win_amd64.whl"
+        invalid = _make_test_wheel_file("1.0.0")
+        invalid["filename"] = "pkg-2.0.0-py3-none-any.whl"
+        result = select_compatible_wheel(
+            {"releases": {"1.0.0": [incompatible_tags, invalid]}},
+            package_name="pkg",
+            target_python_version=(3, 12, 0),
+            supported_tags=("cp312-cp312-win_amd64",),
+        )
+        assert result.selected is None
+        assert result.reason == "invalid_or_insufficient_metadata"
+
+    def test_invalid_file_does_not_block_another_valid_file(self) -> None:
+        invalid = _make_test_wheel_file("1.0.0")
+        invalid["requires_python"] = ">=not-a-version"
+        result = select_compatible_wheel(
+            {"releases": {"1.0.0": [invalid, _make_test_wheel_file("1.0.0")]}},
+            package_name="pkg",
+            target_python_version=(3, 9, 0),
+            supported_tags=("py3-none-any",),
+        )
+        assert result.selected is not None
+
+    def test_all_releases_rejected_by_requires_python_are_distinguished(self) -> None:
+        result = select_compatible_wheel(
+            {
+                "info": {"name": "pkg", "version": "2.0.0", "requires_python": ">=3.9"},
+                "releases": {"2.0.0": [_make_test_wheel_file("2.0.0", ">=3.9")]},
+            },
+            package_name="pkg",
+            target_python_version=(3, 8, 0),
+            supported_tags=("py3-none-any",),
+        )
+        assert result.selected is None
+        assert result.reason == "incompatible_python_version"
+
+    def test_sdist_only_is_distinguished_from_incompatible_wheels(self) -> None:
+        result = select_compatible_wheel(
+            {
+                "info": {"name": "pkg", "version": "1.0.0"},
+                "releases": {
+                    "1.0.0": [{
+                        "filename": "pkg-1.0.0.tar.gz",
+                        "packagetype": "sdist",
+                        "url": "https://example.test/pkg-1.0.0.tar.gz",
+                        "digests": {"sha256": "a" * 64},
+                    }]
+                },
+            },
+            package_name="pkg",
+            target_python_version=(3, 9, 0),
+            supported_tags=("py3-none-any",),
+        )
+        assert result.selected is None
+        assert result.reason == "source_distribution_only"
+
+    @pytest.mark.parametrize(
+        ("metadata", "reason"),
+        [
+            ({"releases": {"1.0.0": []}}, "release_without_usable_files"),
+            ({"releases": "invalid"}, "invalid_metadata"),
+            (
+                {
+                    "info": {"name": "pkg", "version": "1.0.0"},
+                    "releases": {"1.0.0": [_make_test_wheel_file("1.0.0", ">=not-a-version")]},
+                },
+                "invalid_or_insufficient_metadata",
+            ),
+        ],
+    )
+    def test_absent_or_invalid_release_metadata_is_distinguished(
+        self, metadata: dict[str, Any], reason: str
+    ) -> None:
+        result = select_compatible_wheel(
+            metadata,
+            package_name="pkg",
+            target_python_version=(3, 9, 0),
+            supported_tags=("py3-none-any",),
+        )
+        assert result.selected is None
+        assert result.reason == reason
+
+
+def test_orchestrator_does_not_fall_back_to_host_query_results() -> None:
+    class HostOnlyEnvironment:
+        def get_host_python_version(self) -> tuple[int, int, int]:
+            return (3, 12, 1)
+
+    orchestrator = ReproducibilityOrchestrator(None, HostOnlyEnvironment(), None)  # type: ignore[arg-type]
+
+    assert orchestrator._get_python_version("target-python") is None
+    assert orchestrator._get_wheel_tags("target-python") is None
+    assert orchestrator._get_installed_packages("target-python") is None
+    assert orchestrator._get_stdlib_modules("target-python") is None
+
+
+def test_successful_pypi_response_without_releases_is_invalid_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Response(BytesIO):
+        def __enter__(self) -> Response:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            self.close()
+
+    monkeypatch.setattr(
+        pypi_adapter.urllib.request,
+        "urlopen",
+        lambda *_args, **_kwargs: Response(b"{}"),
+    )
+
+    with pytest.raises(InvalidRegistryMetadataError):
+        PyPIRegistryAdapter().get_package_metadata("empty-response")
 
 
 class _MockFS:

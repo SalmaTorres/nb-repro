@@ -298,7 +298,7 @@ class TestInterpreterSelector:
         assert result.skip_reason is None
         assert result.detected_python_version == (3, 12, 4)
 
-    def test_valid_older_minor_python_notebook(self) -> None:
+    def test_host_is_not_silently_selected_for_older_minor_notebook(self) -> None:
         doc = self._make_doc(
             source="values = [i * 2 for i in range(5)]",
             metadata={
@@ -307,7 +307,8 @@ class TestInterpreterSelector:
             },
         )
         result = validate_notebook(doc, host_version=(3, 12, 0))
-        assert result.is_valid is True
+        assert result.is_valid is False
+        assert result.skip_reason is SkipReason.INCOMPATIBLE_PYTHON_VERSION
         assert result.detected_python_version == (3, 10, 12)
 
     def test_valid_notebook_with_only_python3_kernelspec(self) -> None:
@@ -410,6 +411,38 @@ class TestInterpreterSelector:
         assert result.is_valid is True
         assert result.selected_executable == "/usr/bin/python3.13"
         assert result.selected_python_version == (3, 13, 1)
+
+    @pytest.mark.parametrize("minor", [6, 7, 8, 9, 10, 11, 13])
+    def test_selects_exact_declared_minor(self, minor: int) -> None:
+        doc = self._make_doc(
+            metadata={"language_info": {"name": "python", "version": f"3.{minor}.4"}},
+        )
+        result = select_compatible_interpreter(
+            doc,
+            available_interpreters=[
+                (f"python3.{minor + 1}", (3, minor + 1, 0)),
+                (f"python3.{minor}", (3, minor, 9)),
+            ],
+            host_version=(3, 12, 0),
+            allow_host_fallback=False,
+        )
+        assert result.is_valid
+        assert result.selected_executable == f"python3.{minor}"
+
+    def test_required_minor_unavailable_does_not_fallback_to_host(self) -> None:
+        doc = self._make_doc(
+            metadata={"language_info": {"name": "python", "version": "3.8.12"}},
+        )
+        result = select_compatible_interpreter(
+            doc,
+            available_interpreters=[("python3.12", (3, 12, 0))],
+            host_version=(3, 12, 0),
+            allow_host_fallback=False,
+        )
+        assert result.is_valid is False
+        assert result.skip_reason is SkipReason.INCOMPATIBLE_PYTHON_VERSION
+        assert result.selected_executable is None
+        assert "Notebook requires Python 3.8" in result.detail
 
 
 class TestExactComparator:

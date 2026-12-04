@@ -1,0 +1,228 @@
+﻿priority_score,notebook_id,repository_id,repository,domain,notebook_path,language_version,code_cells,total_cells,missing_packages,error_types,manifest_files,error_messages
+12,1600,343,maxvthof/EcN_model,github.com,notebooks/4.2_Curation_reactions_balance.ipynb,3.7.9,184,235,cobra,ModuleNotFoundError,environment.yaml,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 84, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/pre"
+12,1612,347,rdkit/UGM_2020,github.com,Notebooks/Landrum_WhatsNew.ipynb,3.7.9,137,214,rdkit,ModuleNotFoundError,environment.yml,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 84, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/pre"
+12,6506,1490,volkamerlab/teachopencadd,github.com,teachopencadd/talktorials/T018_automated_cadd_pipeline/talktorial.ipynb,3.9.12,133,357,pandas,ModuleNotFoundError,.binder/environment.yml; setup.cfg; setup.py,"Traceback (most recent call last):
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/li"
+12,8959,1996,maxcorlabs/Corona_Cost_Effectiveness,github.com,vaccination_life_savings_paper/vaccinations_life_savings_in_israel-Copy1.ipynb,3.8.0,121,163,makedalytics,ModuleNotFoundError,curve_fitting_1/requirements.txt; requirements.txt,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbconvert/preprocessors/execute.py"", line 100, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbconvert/pr"
+12,23104,4323,theislab/single-cell-tutorial,github.com,old_releases/Case-study_Mouse-intestinal-epithelium_1902.ipynb,3.6.3,120,273,scanpy,ModuleNotFoundError,Dockerfile,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.6/site-packages/nbconvert/preprocessors/execute.py"", line 405, in preprocess
+    nb, resources = super(ExecutePreprocessor, self).preprocess(nb, resources)
+  File ""run_notebook.py"", line 37, in preprocess
+   "
+12,23624,4435,arvidl/lvv-ri,github.com,notebooks/0.0-test.ipynb,3.7.4,118,162,tzlocal,ModuleNotFoundError,environment.yml,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 84, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/pre"
+12,9053,2005,evafast/scrnaseq_paper,github.com,03b_Figure2_LSK.ipynb,3.9.2,117,144,scanpy,ModuleNotFoundError,Docker_images/R_scanpy/Dockerfile; Docker_images/Signac_Seurat/Dockerfile; Docker_images/Signac_v0.2.5/Dockerfile; Docker_images/gseapy/Dockerfile; Docker_images/pegasuspy_scanpy/Dockerfile; Docker_images/scanpy_1.4.6/Dockerfile; Docker_images/scanpy_1.7.2/Dockerfile,"Traceback (most recent call last):
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/li"
+12,3643,896,Cloud-Drift/earthcube-meeting-2022,github.com,PM_05_Accelerating_Lagrangian_analyses_of_oceanic_data_benchmarking_typical_workflows.ipynb,3.9.12,95,183,awkward,ModuleNotFoundError,environment.yml,"Traceback (most recent call last):
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/li"
+12,16776,2740,GokulEpiphany/contests-final-code,github.com,he/myntra/Myntra-final-Copy2.ipynb,3.6.4,95,97,fastai,ModuleNotFoundError,aicrowd-snake-species/inference/environment.yml,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.6/site-packages/nbconvert/preprocessors/execute.py"", line 405, in preprocess
+    nb, resources = super(ExecutePreprocessor, self).preprocess(nb, resources)
+  File ""run_notebook.py"", line 37, in preprocess
+   "
+12,18974,3375,g-patlewicz/inhalation-ttc,github.com,notebooks/07_TTC_inhalation.ipynb,3.7.6,91,93,pandas,ModuleNotFoundError,requirements.txt; setup.py,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 100, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/pr"
+12,8999,2001,theislab/scib-reproducibility,github.com,notebooks/data_preprocessing/mouse_brain_atac/windows/processing_windows_large_dataset_part1.ipynb,3.9.2,91,118,scanpy,ModuleNotFoundError,notebooks/data_preprocessing/simulations/environment.yml,"Traceback (most recent call last):
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/li"
+12,21943,4008,gitter-lab/t-cell-classification,github.com,transfer_learning.ipynb,3.6.8,86,142,cv2,ModuleNotFoundError,environment.yml,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.6/site-packages/nbconvert/preprocessors/execute.py"", line 405, in preprocess
+    nb, resources = super(ExecutePreprocessor, self).preprocess(nb, resources)
+  File ""run_notebook.py"", line 37, in preprocess
+   "
+12,1288,288,NPLinker/nplinker,github.com,notebooks/npclassscore_linking/analysis-Streptomyces_Salinispora.ipynb,3.7.2,84,106,canopus,ModuleNotFoundError,pyproject.toml; requirements.txt; setup.py,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 100, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/pr"
+12,6298,1454,SeldonIO/alibi,github.com,examples/kernel_shap_adult_lr.ipynb,3.9.13,84,150,shap,ModuleNotFoundError,setup.cfg; setup.py; testing/requirements.txt,"Traceback (most recent call last):
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/li"
+12,2815,606,avsastry/modulome-workflow,github.com,5_characterize_iModulons/3_manual_iModulon_curation.ipynb,3.8.2,83,108,pymodulon,ModuleNotFoundError,1_download_metadata/Dockerfile; Dockerfile; environment.yaml; pyproject.toml,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbconvert/preprocessors/execute.py"", line 89, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbconvert/pre"
+12,3814,921,NREL/PV_ICE,github.com,docs/tutorials/12 - Evaluating Agent-Based-Modeling waste-management scenarios using PV ICE.ipynb,3.8.8,81,111,sklearn,ModuleNotFoundError,pyproject.toml; requirements.txt; setup.cfg; setup.py,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbconvert/preprocessors/execute.py"", line 100, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbconvert/pr"
+12,2971,654,georgeoshardo/SyMBac,github.com,docs/source/examples/deep_learning/StarDist/stardist_predict_100x_oil.ipynb,3.8.10,81,82,csbdeep,ModuleNotFoundError,docs/source/requirements.txt; setup.py,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbconvert/preprocessors/execute.py"", line 100, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbconvert/pr"
+12,12240,2219,viluiz/gan,github.com,UQ-PredGAN/1.ReadCompress.ipynb,3.7.6,80,91,tensorflow,ModuleNotFoundError,DA-PredGAN/environment.yml; PredGAN/environment.yml; UQ-PredGAN/environment.yml; environment.yml,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 84, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/pre"
+12,17754,3045,iomega/spec2vec_gnps_data_analysis,github.com,notebooks/iomega-extra-classical-spectra-similarities-performance-analysis-synthetic-data.ipynb,3.7.6,70,79,yaml,ModuleNotFoundError,setup.py,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 100, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/pr"
+12,22480,4118,mtinti/wor_turnover,github.com,Figure_Paper_def.ipynb,3.6.8,70,90,utilities,ModuleNotFoundError,environment.yaml,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.6/site-packages/nbconvert/preprocessors/execute.py"", line 405, in preprocess
+    nb, resources = super(ExecutePreprocessor, self).preprocess(nb, resources)
+  File ""run_notebook.py"", line 37, in preprocess
+   "
+12,17658,3012,MetabolicEngineeringGroupCBMA/Silva_et_al_2020,github.com,notebooks/pLBL3_XI.ipynb,3.9.7,68,81,pydna,ModuleNotFoundError,environment.yml,"Traceback (most recent call last):
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/li"
+12,12112,2206,zarr-developers/zarr-python,github.com,notebooks/store_benchmark.ipynb,3.6.1,66,78,zarr,ModuleNotFoundError,environment.yml; pyproject.toml,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.6/site-packages/nbconvert/preprocessors/execute.py"", line 405, in preprocess
+    nb, resources = super(ExecutePreprocessor, self).preprocess(nb, resources)
+  File ""run_notebook.py"", line 37, in preprocess
+   "
+12,24297,4562,Qiskit/qiskit-tutorial,github.com,tutorials/operators/01_operator_flow.ipynb,3.9.5,65,138,qiskit,ModuleNotFoundError,environment.yml; requirements-dev.txt,"Traceback (most recent call last):
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/li"
+12,3890,940,urbangrammarai/spatial_signatures,github.com,esda/fua.ipynb,3.9.7,64,68,geopandas,ModuleNotFoundError,docker/Dockerfile; environment.yml,"Traceback (most recent call last):
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/li"
+12,3321,794,gawthrop/Advection22,github.com,Advection.ipynb,3.8.10,62,81,control,ModuleNotFoundError,environment.yml,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbconvert/preprocessors/execute.py"", line 89, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbconvert/pre"
+12,20768,3741,KULL-Centre/papers,github.com,2020/ABSURDer-kummerer-orioli-et-al-2020/paper_figures.ipynb,3.7.3,61,99,mdtraj,ModuleNotFoundError,2021/CG-IDPs-Tesei-et-al/environment.yml; 2021/ML-variants-Hoie-et-al/environment.yml; 2022/CG-cutoffs-Tesei-et-al/environment.yml,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 84, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/pre"
+12,18471,3235,sysbio-curie/ICI,github.com,Supp_mat_jupyter_notebook_model_analysis.ipynb,3.7.6,61,139,ginsim,ModuleNotFoundError,Dockerfile,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 84, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/pre"
+12,17355,2918,IBM/wntrac,github.com,code/analysis/wntrac_descriptive_statistics-maksph.ipynb,3.7.9,60,92,seaborn,ModuleNotFoundError,code/curator/Dockerfile; code/curator/requirements.txt; code/environment.yml,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 100, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/pr"
+12,107,37,csabaiBio/RBD-AlphaFold2-structures-and-phenotypic-information,github.com,SARS-CoV-2-RBD_DMS_Omicron/process_ccs_Wuhan_Hu_1.ipynb,3.8.13,56,119,alignparse,ModuleNotFoundError,SARS-CoV-2-RBD_DMS_Omicron/environment.yml,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbconvert/preprocessors/execute.py"", line 89, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbconvert/pre"
+12,15678,2504,CoXPath/CoXPath,github.com,analysis/3.2.1_analysis.ipynb,3.9.1,55,92,statsmodels,ModuleNotFoundError,requirements.txt,"Traceback (most recent call last):
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/li"

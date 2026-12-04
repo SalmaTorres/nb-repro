@@ -1,7 +1,7 @@
 """Pure domain pre-validation and interpreter compatibility selector.
 
 Validates that a notebook targets Python, has valid language/kernelspec metadata,
-and selects a compatible local Python 3.12+ interpreter before checking grammar.
+and selects a compatible local interpreter for the notebook before checking grammar.
 """
 
 from __future__ import annotations
@@ -193,25 +193,25 @@ def _is_candidate_compatible(
                 SkipReason.INCOMPATIBLE_KERNELSPEC,
                 f"Kernelspec major version {ks_major} != interpreter {candidate_ver[0]}.",
             )
-        if ks_minor is not None and ks_minor > candidate_ver[1]:
+        if ks_minor is not None and ks_minor != candidate_ver[1]:
             return (
                 False,
                 SkipReason.INCOMPATIBLE_KERNELSPEC,
                 (
-                    f"Kernelspec targets Python {ks_major}.{ks_minor} > "
+                    f"Kernelspec targets Python {ks_major}.{ks_minor}, "
                     f"interpreter {candidate_ver[0]}.{candidate_ver[1]}."
                 ),
             )
 
     if detected_ver is not None:
         major, minor, _ = detected_ver
-        if major != candidate_ver[0] or minor > candidate_ver[1]:
+        if major != candidate_ver[0] or minor != candidate_ver[1]:
             return (
                 False,
                 SkipReason.INCOMPATIBLE_PYTHON_VERSION,
                 (
-                    f"Notebook Python version {detected_ver[0]}.{detected_ver[1]}.{detected_ver[2]} "
-                    f"is incompatible with interpreter "
+                    f"Notebook requires Python {detected_ver[0]}.{detected_ver[1]}; "
+                    f"interpreter is "
                     f"{candidate_ver[0]}.{candidate_ver[1]}.{candidate_ver[2]}."
                 ),
             )
@@ -231,10 +231,7 @@ def _select_best_candidate(
     for exe, ver in candidates:
         ok, reason, detail = _is_candidate_compatible(ver, detected_ver, ks_ver_req)
         if ok:
-            if detected_ver is not None:
-                rank = 0 if ver[1] == detected_ver[1] else 1
-            else:
-                rank = 0
+            rank = 0 if detected_ver is not None and ver[:2] == detected_ver[:2] else 1
             compatible.append((rank, ver, exe))
         else:
             last_reason = reason
@@ -280,6 +277,7 @@ def select_compatible_interpreter(
     doc: NotebookDoc,
     available_interpreters: Sequence[tuple[str, tuple[int, int, int]]] = (),
     host_version: tuple[int, int, int] | None = None,
+    allow_host_fallback: bool = False,
 ) -> ValidationResult:
     """Validate notebook metadata/grammar and choose the best compatible local interpreter."""
     effective_host = (
@@ -310,7 +308,7 @@ def select_compatible_interpreter(
     candidates: list[tuple[str | None, tuple[int, int, int]]] = [
         (exe, ver) for exe, ver in available_interpreters
     ]
-    if not candidates:
+    if not candidates and allow_host_fallback:
         candidates = [(None, effective_host)]
 
     chosen, sel_reason, sel_detail = _select_best_candidate(
@@ -321,8 +319,13 @@ def select_compatible_interpreter(
     if chosen is None:
         return ValidationResult(
             is_valid=False,
-            skip_reason=sel_reason,
-            detail=sel_detail,
+            skip_reason=sel_reason or SkipReason.INCOMPATIBLE_PYTHON_VERSION,
+            detail=sel_detail or (
+                f"No local interpreter matches the notebook's required Python "
+                f"{detected_ver[0]}.{detected_ver[1]} minor version."
+                if detected_ver is not None
+                else "No usable local Python interpreter was discovered."
+            ),
             detected_python_version=detected_ver,
             host_python_version=effective_host,
         )
@@ -358,9 +361,11 @@ def validate_notebook(
     doc: NotebookDoc,
     host_version: tuple[int, int, int] | None = None,
 ) -> ValidationResult:
-    """Validate notebook language, version/kernelspec metadata, and Python grammar against host."""
+    """Validate notebook language, version/kernelspec metadata, and grammar against host."""
     return select_compatible_interpreter(
         doc=doc,
-        available_interpreters=(),
+        available_interpreters=((None, host_version or (
+            sys.version_info.major, sys.version_info.minor, sys.version_info.micro
+        )),),
         host_version=host_version,
     )

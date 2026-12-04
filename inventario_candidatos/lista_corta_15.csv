@@ -1,0 +1,123 @@
+﻿notebook_id,repository_id,repository,domain,notebook_path,language_version,code_cells,total_cells,sha1_source,error_types,missing_packages,package_classification,manifest_files,error_messages,priority_score
+8903,1976,farhat-lab/mtb-illumina-wgs-evaluation,github.com,DataAnalysis/210323_IlluminaEval_Part5_VariantCallingBenchmarking/210129_1_A_HapPy_VC_PR_Curves_PilonVCing_SNPs_And_INDELs.ipynb,3.7.3,298,343,fd50e28dd4c923f67eaac715c820bdbe3e2edc48,ModuleNotFoundError,vcf,Posible dependencia externa (verificar),CondaEnvs/; CondaEnvs/CondaEnvs_README.md; CondaEnvs/Core_CondaEnv_Mtb_Illumina_WGS_Benchmarking_V1.yml; CondaEnvs/IlluminaPE_Processing_Conda.yml; CondaEnvs/PacBio_Software_py27_Conda.yml; CondaEnvs/Prokka_1130_Conda.yml; CondaEnvs/circulator_151py37_Conda.yml; CondaEnvs/fastani_1_3_0_Conda.yml; CondaEnvs/happy_3_12.yml; CondaEnvs/kraken2_2_0_8_Conda.yml; CondaEnvs/nanoplot_128_Conda.yml; CondaEnvs/nucdiff_2_0_3_Conda.yml; CondaEnvs/picard_slim_2_21_4_Conda.yml; CondaEnvs/pilon_1_23_Conda.yml; CondaEnvs/samtools_AND_bcftools_200128_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/; Snakemake_Rules_And_Config/CondaEnvs/CondaEnvs_README.md; Snakemake_Rules_And_Config/CondaEnvs/CoreEnv_MtbEval_V1_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/Core_CondaEnv_Mtb_Illumina_WGS_Benchmarking_V1.yml; Snakemake_Rules_And_Config/CondaEnvs/IlluminaPE_Processing_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/Illumina_AlnAndVC_Benchmarking_V2_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/Illumina_AlnAndVC_Benchmarking_V3_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/PacBio_Software_py27_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/Prokka_1130_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/bioinfo_util_env_V1.yml; Snakemake_Rules_And_Config/CondaEnvs/circulator_151py37_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/fastani_1_3_0_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/gatkPythonPackageArchive.zip; Snakemake_Rules_And_Config/CondaEnvs/gatkcondaenv.4.1.7.0._MGMmod.yml; Snakemake_Rules_And_Config/CondaEnvs/happy_3_12.yml; Snakemake_Rules_And_Config/CondaEnvs/kraken2_2_0_8_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/nanoplot_128_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/nucdiff_2_0_3_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/picard_slim_2_21_4_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/pilon_1_23_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/samtools_AND_bcftools_200128_Conda.yml,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 84, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/pre",13
+8925,1976,farhat-lab/mtb-illumina-wgs-evaluation,github.com,DataAnalysis/210323_IlluminaEval_Part6_RefinedLowConfidence_Benchmarking/210219_3_B_HapPy_VC_PR_Curves_V2_UsingMinimap2GroundTruth_PilonVCing_SNPs_And_INDELs_EBR_V7_WiRLCRemoved.ipynb,3.7.3,243,283,5c857b6d358971dce6972dfdb9c66e9057ff7d26,ModuleNotFoundError,vcf,Posible dependencia externa (verificar),CondaEnvs/; CondaEnvs/CondaEnvs_README.md; CondaEnvs/Core_CondaEnv_Mtb_Illumina_WGS_Benchmarking_V1.yml; CondaEnvs/IlluminaPE_Processing_Conda.yml; CondaEnvs/PacBio_Software_py27_Conda.yml; CondaEnvs/Prokka_1130_Conda.yml; CondaEnvs/circulator_151py37_Conda.yml; CondaEnvs/fastani_1_3_0_Conda.yml; CondaEnvs/happy_3_12.yml; CondaEnvs/kraken2_2_0_8_Conda.yml; CondaEnvs/nanoplot_128_Conda.yml; CondaEnvs/nucdiff_2_0_3_Conda.yml; CondaEnvs/picard_slim_2_21_4_Conda.yml; CondaEnvs/pilon_1_23_Conda.yml; CondaEnvs/samtools_AND_bcftools_200128_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/; Snakemake_Rules_And_Config/CondaEnvs/CondaEnvs_README.md; Snakemake_Rules_And_Config/CondaEnvs/CoreEnv_MtbEval_V1_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/Core_CondaEnv_Mtb_Illumina_WGS_Benchmarking_V1.yml; Snakemake_Rules_And_Config/CondaEnvs/IlluminaPE_Processing_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/Illumina_AlnAndVC_Benchmarking_V2_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/Illumina_AlnAndVC_Benchmarking_V3_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/PacBio_Software_py27_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/Prokka_1130_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/bioinfo_util_env_V1.yml; Snakemake_Rules_And_Config/CondaEnvs/circulator_151py37_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/fastani_1_3_0_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/gatkPythonPackageArchive.zip; Snakemake_Rules_And_Config/CondaEnvs/gatkcondaenv.4.1.7.0._MGMmod.yml; Snakemake_Rules_And_Config/CondaEnvs/happy_3_12.yml; Snakemake_Rules_And_Config/CondaEnvs/kraken2_2_0_8_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/nanoplot_128_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/nucdiff_2_0_3_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/picard_slim_2_21_4_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/pilon_1_23_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/samtools_AND_bcftools_200128_Conda.yml,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 84, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/pre",13
+8911,1976,farhat-lab/mtb-illumina-wgs-evaluation,github.com,DataAnalysis/210323_IlluminaEval_Part2_EBR_And_Pmap_GenomeWideAnalysis/210113_4_A_BaseLevelAnalysis_Compare_EBR_And_PileupMappability_Between_PLC_and_PHC_Regions_V5.ipynb,3.7.3,224,261,c9291cc86836ad24d00351fbfc72c9c77ff7e912,ModuleNotFoundError,vcf,Posible dependencia externa (verificar),CondaEnvs/; CondaEnvs/CondaEnvs_README.md; CondaEnvs/Core_CondaEnv_Mtb_Illumina_WGS_Benchmarking_V1.yml; CondaEnvs/IlluminaPE_Processing_Conda.yml; CondaEnvs/PacBio_Software_py27_Conda.yml; CondaEnvs/Prokka_1130_Conda.yml; CondaEnvs/circulator_151py37_Conda.yml; CondaEnvs/fastani_1_3_0_Conda.yml; CondaEnvs/happy_3_12.yml; CondaEnvs/kraken2_2_0_8_Conda.yml; CondaEnvs/nanoplot_128_Conda.yml; CondaEnvs/nucdiff_2_0_3_Conda.yml; CondaEnvs/picard_slim_2_21_4_Conda.yml; CondaEnvs/pilon_1_23_Conda.yml; CondaEnvs/samtools_AND_bcftools_200128_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/; Snakemake_Rules_And_Config/CondaEnvs/CondaEnvs_README.md; Snakemake_Rules_And_Config/CondaEnvs/CoreEnv_MtbEval_V1_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/Core_CondaEnv_Mtb_Illumina_WGS_Benchmarking_V1.yml; Snakemake_Rules_And_Config/CondaEnvs/IlluminaPE_Processing_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/Illumina_AlnAndVC_Benchmarking_V2_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/Illumina_AlnAndVC_Benchmarking_V3_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/PacBio_Software_py27_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/Prokka_1130_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/bioinfo_util_env_V1.yml; Snakemake_Rules_And_Config/CondaEnvs/circulator_151py37_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/fastani_1_3_0_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/gatkPythonPackageArchive.zip; Snakemake_Rules_And_Config/CondaEnvs/gatkcondaenv.4.1.7.0._MGMmod.yml; Snakemake_Rules_And_Config/CondaEnvs/happy_3_12.yml; Snakemake_Rules_And_Config/CondaEnvs/kraken2_2_0_8_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/nanoplot_128_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/nucdiff_2_0_3_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/picard_slim_2_21_4_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/pilon_1_23_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/samtools_AND_bcftools_200128_Conda.yml,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 84, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/pre",13
+1600,343,maxvthof/EcN_model,github.com,notebooks/4.2_Curation_reactions_balance.ipynb,3.7.9,184,235,00c51c13b30e1ba8b337ce2c5d148db849c5b500,ModuleNotFoundError,cobra,Posible dependencia externa (verificar),environment.yaml; notebooks/4.6_Secondary metabolite pathway & literature addition.ipynb,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 84, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/pre",13
+8917,1976,farhat-lab/mtb-illumina-wgs-evaluation,github.com,DataAnalysis/210323_IlluminaEval_Part1_Initial_DataParsingAndProcessing/210123_B_NucDiff_AnalysisOf_SVs_V6.ipynb,3.7.3,148,162,3a647dc639e409da426fa7a36995e1449faeb83d,ModuleNotFoundError,vcf,Posible dependencia externa (verificar),CondaEnvs/; CondaEnvs/CondaEnvs_README.md; CondaEnvs/Core_CondaEnv_Mtb_Illumina_WGS_Benchmarking_V1.yml; CondaEnvs/IlluminaPE_Processing_Conda.yml; CondaEnvs/PacBio_Software_py27_Conda.yml; CondaEnvs/Prokka_1130_Conda.yml; CondaEnvs/circulator_151py37_Conda.yml; CondaEnvs/fastani_1_3_0_Conda.yml; CondaEnvs/happy_3_12.yml; CondaEnvs/kraken2_2_0_8_Conda.yml; CondaEnvs/nanoplot_128_Conda.yml; CondaEnvs/nucdiff_2_0_3_Conda.yml; CondaEnvs/picard_slim_2_21_4_Conda.yml; CondaEnvs/pilon_1_23_Conda.yml; CondaEnvs/samtools_AND_bcftools_200128_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/; Snakemake_Rules_And_Config/CondaEnvs/CondaEnvs_README.md; Snakemake_Rules_And_Config/CondaEnvs/CoreEnv_MtbEval_V1_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/Core_CondaEnv_Mtb_Illumina_WGS_Benchmarking_V1.yml; Snakemake_Rules_And_Config/CondaEnvs/IlluminaPE_Processing_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/Illumina_AlnAndVC_Benchmarking_V2_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/Illumina_AlnAndVC_Benchmarking_V3_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/PacBio_Software_py27_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/Prokka_1130_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/bioinfo_util_env_V1.yml; Snakemake_Rules_And_Config/CondaEnvs/circulator_151py37_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/fastani_1_3_0_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/gatkPythonPackageArchive.zip; Snakemake_Rules_And_Config/CondaEnvs/gatkcondaenv.4.1.7.0._MGMmod.yml; Snakemake_Rules_And_Config/CondaEnvs/happy_3_12.yml; Snakemake_Rules_And_Config/CondaEnvs/kraken2_2_0_8_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/nanoplot_128_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/nucdiff_2_0_3_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/picard_slim_2_21_4_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/pilon_1_23_Conda.yml; Snakemake_Rules_And_Config/CondaEnvs/samtools_AND_bcftools_200128_Conda.yml,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 84, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/pre",13
+1601,343,maxvthof/EcN_model,github.com,notebooks/4.1_Curation_Duplicate_formula_&_unbound_fluxes.ipynb,3.7.9,143,203,4c0aa46120481ef1791cd32977d49f674904040d,ModuleNotFoundError,cobra,Posible dependencia externa (verificar),environment.yaml; notebooks/4.6_Secondary metabolite pathway & literature addition.ipynb,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 84, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/pre",13
+1612,347,rdkit/UGM_2020,github.com,Notebooks/Landrum_WhatsNew.ipynb,3.7.9,137,214,3737a2f8bb461b008091b112bf3a62bf7dc3880a,ModuleNotFoundError,rdkit,Posible dependencia externa (verificar),environment.yml,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 84, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/pre",13
+23590,4428,volkamerlab/TeachOpenCADD,github.com,teachopencadd/talktorials/T018_automated_cadd_pipeline/talktorial.ipynb,3.9.12,133,357,44f0bfda1185373a9c2302840193c070e72f54a9,ModuleNotFoundError,pandas,Posible dependencia externa (verificar),.binder/environment.yml; setup.cfg; setup.py,"Traceback (most recent call last):
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""/home/ti89cos/crp-26-03-2023/computational-reproducibility-pmc/computational-reproducibility-pmc/archaeology/run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/li",13
+5379,1261,DrubinBarnes/Jin_Shirazinejad_et_al_branched_actin_manuscript,github.com,analysis/nb06_detect_single_dnm2_peaks.ipynb,3.6.12,128,173,9ddd2bbabb6a89656bea5b5f1b5b7053346d5031,ModuleNotFoundError,return_track_attributes,Posible dependencia externa (verificar),conda_configuration/; conda_configuration/instructions.rtf; conda_configuration/manuscript_env.yml,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.6/site-packages/nbconvert/preprocessors/execute.py"", line 405, in preprocess
+    nb, resources = super(ExecutePreprocessor, self).preprocess(nb, resources)
+  File ""run_notebook.py"", line 37, in preprocess
+   ",13
+8959,1996,maxcorlabs/Corona_Cost_Effectiveness,github.com,vaccination_life_savings_paper/vaccinations_life_savings_in_israel-Copy1.ipynb,3.8.0,121,163,37425cf1d8f7e6e47e15158a4411935edbcade53,ModuleNotFoundError,makedalytics,Posible dependencia externa (verificar),curve_fitting_1/requirements.txt; requirements.txt,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbconvert/preprocessors/execute.py"", line 100, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbconvert/pr",13
+8960,1996,maxcorlabs/Corona_Cost_Effectiveness,github.com,vaccination_life_savings_paper/vaccinations_life_savings_in_israel.ipynb,3.8.0,121,163,446e5569aef5e83fb460713cd4af25be317ef65a,ModuleNotFoundError,makedalytics,Posible dependencia externa (verificar),curve_fitting_1/requirements.txt; requirements.txt,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbconvert/preprocessors/execute.py"", line 100, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.8/site-packages/nbconvert/pr",13
+23104,4323,theislab/single-cell-tutorial,github.com,old_releases/Case-study_Mouse-intestinal-epithelium_1902.ipynb,3.6.3,120,273,4e22b0c915afe32385ceef98da7fbf2a4476de8a,ModuleNotFoundError,scanpy,Posible dependencia externa (verificar),Dockerfile; conda_env_instructions_for_mac.md; sc_tutorial_environment.yml,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.6/site-packages/nbconvert/preprocessors/execute.py"", line 405, in preprocess
+    nb, resources = super(ExecutePreprocessor, self).preprocess(nb, resources)
+  File ""run_notebook.py"", line 37, in preprocess
+   ",13
+23105,4323,theislab/single-cell-tutorial,github.com,old_releases/Case-study_Mouse-intestinal-epithelium_1903.ipynb,3.6.7,119,281,747e14682371cbd4155d7d8d07be91a5ac26eb0e,ModuleNotFoundError,scanpy,Posible dependencia externa (verificar),Dockerfile; conda_env_instructions_for_mac.md; sc_tutorial_environment.yml,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.6/site-packages/nbconvert/preprocessors/execute.py"", line 405, in preprocess
+    nb, resources = super(ExecutePreprocessor, self).preprocess(nb, resources)
+  File ""run_notebook.py"", line 37, in preprocess
+   ",13
+23103,4323,theislab/single-cell-tutorial,github.com,old_releases/Case-study_Mouse-intestinal-epithelium_1904.ipynb,3.6.7,119,280,07a4ad4e932cdc85b5904c7e1fba668c9ff186f8,ModuleNotFoundError,scanpy,Posible dependencia externa (verificar),Dockerfile; conda_env_instructions_for_mac.md; sc_tutorial_environment.yml,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.6/site-packages/nbconvert/preprocessors/execute.py"", line 405, in preprocess
+    nb, resources = super(ExecutePreprocessor, self).preprocess(nb, resources)
+  File ""run_notebook.py"", line 37, in preprocess
+   ",13
+23624,4435,arvidl/lvv-ri,github.com,notebooks/0.0-test.ipynb,3.7.4,118,162,8111046c0a69afcc79293daef83fa3d11321f927,ModuleNotFoundError,tzlocal,Posible dependencia externa (verificar),environment.yml,"Traceback (most recent call last):
+  File ""run_notebook.py"", line 190, in run
+    self.execute_notebook(ep)
+  File ""run_notebook.py"", line 281, in execute_notebook
+    ep.preprocess(self.nb, {'metadata': {'path': str(self.path.parent)}})
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/preprocessors/execute.py"", line 84, in preprocess
+    self.preprocess_cell(cell, resources, index)
+  File ""/home/ti89cos/anaconda3/envs/work/lib/python3.7/site-packages/nbconvert/pre",13

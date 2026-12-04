@@ -1,115 +1,282 @@
-import importlib.metadata as importlib_metadata
-
-from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 from nb_repro.adapters.secondary import env_adapter
 from nb_repro.adapters.secondary.env_adapter import LocalEnvironmentAdapter
+from nb_repro.domain.models import KernelExecutionError
 
 
-def make_distribution(name, root, requires=(), version="1.0.0"):
-    root.mkdir(parents=True, exist_ok=True)
-    filename = f"{name}_module.py"
-    source = root / filename
-    source.write_text(f"# {name}\n", encoding="utf-8")
-
-    return SimpleNamespace(
-        metadata={"Name": name},
-        files=[Path(filename)],
-        requires=list(requires),
-        locate_file=lambda path: root / path,
-        version=version,
-    )
-
-
-def test_iter_dist_requirements_excludes_unrequested_extras():
-    dist = SimpleNamespace(
-        requires=[
-            'comm>=0.1; python_version >= "3.0"',
-            'optional-lib>=1; extra == "feature"',
-        ]
-    )
-
-    result = LocalEnvironmentAdapter._iter_dist_requirements(dist)
-
-    assert len(result) == 1
-    assert result[0].name == "comm"
-    assert str(result[0].specifier) == ">=0.1"
-
-
-def test_provision_ipykernel_copies_transitive_dependencies(
-    tmp_path, monkeypatch
-):
-    host = tmp_path / "host"
-    ipykernel = make_distribution(
-        "ipykernel", host / "ipykernel",
-        requires=["comm>=0.1"],
-    )
-    comm = make_distribution("comm", host / "comm")
-
+def isolate_discovery_sources(monkeypatch, tmp_path, *, which, launcher_paths=()):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local-app-data"))
+    monkeypatch.setenv("ProgramFiles", str(tmp_path / "program-files"))
+    monkeypatch.setattr(env_adapter.shutil, "which", which)
     monkeypatch.setattr(
-        env_adapter.importlib_metadata,
-        "distributions",
-        lambda: iter([ipykernel, comm]),
+        env_adapter, "_windows_launcher_interpreters", lambda _launcher: tuple(launcher_paths)
     )
 
-    target = tmp_path / "isolated" / "site-packages"
-    adapter = LocalEnvironmentAdapter()
 
-    result = adapter._provision_ipykernel_closure_from_host(target)
+def test_discovery_includes_historical_and_newer_python(monkeypatch, tmp_path):
+    paths = {f"python3.{minor}": tmp_path / f"python3.{minor}" for minor in (6, 9, 11, 12, 14)}
+    for path in paths.values():
+        path.touch()
+    isolate_discovery_sources(monkeypatch, tmp_path, which=lambda _name: None)
+    monkeypatch.setattr(env_adapter.sys, "executable", str(paths["python3.12"]))
+    monkeypatch.setattr(env_adapter.sys, "_base_executable", str(paths["python3.12"]), raising=False)
+    versions = {str(path): (3, int(name.split(".")[-1]), 1) for name, path in paths.items()}
+    monkeypatch.setattr(env_adapter, "_probe_python_version", lambda exe: versions[exe])
 
-    assert result is True
-    assert (target / "ipykernel_module.py").is_file()
-    assert (target / "comm_module.py").is_file()
+    found = LocalEnvironmentAdapter().discover_python_candidates()
 
-
-def test_provision_ipykernel_rejects_missing_required_dependency(
-    tmp_path, monkeypatch
-):
-    host = tmp_path / "host"
-    ipykernel = make_distribution(
-        "ipykernel", host / "ipykernel",
-        requires=["comm>=0.1"],
-    )
-
-    monkeypatch.setattr(
-        env_adapter.importlib_metadata,
-        "distributions",
-        lambda: iter([ipykernel]),
-    )
-
-    target = tmp_path / "isolated" / "site-packages"
-    adapter = LocalEnvironmentAdapter()
-
-    result = adapter._provision_ipykernel_closure_from_host(target)
-
-    assert result is False
+    assert {version[:2] for _exe, version in found} == {(3, 6), (3, 9), (3, 11), (3, 12), (3, 14)}
 
 
-def test_provision_ipykernel_rejects_incompatible_dependency_version(
-    tmp_path, monkeypatch
-):
-    ipykernel = make_distribution(
-        "ipykernel",
+def test_discovery_deduplicates_resolved_executables(monkeypatch, tmp_path):
+    executable = tmp_path / "python3.9.exe"
+    executable.touch()
+    isolate_discovery_sources(
+        monkeypatch,
         tmp_path,
-        requires=["comm>=0.1.1"],
+        which=lambda _name: str(executable),
     )
-    comm = make_distribution(
-        "comm",
-        tmp_path,
-        version="0.1.0",
-    )
+    monkeypatch.setattr(env_adapter.sys, "executable", str(executable))
+    monkeypatch.setattr(env_adapter.sys, "_base_executable", str(executable), raising=False)
+    monkeypatch.setattr(env_adapter, "_probe_python_version", lambda _exe: (3, 9, 18))
 
+    found = LocalEnvironmentAdapter().discover_python_candidates()
+
+    assert found == ((str(executable), (3, 9, 18)),)
+
+
+def test_windows_launcher_returns_paths_with_spaces(monkeypatch):
     monkeypatch.setattr(
-        importlib_metadata,
-        "distributions",
-        lambda: [ipykernel, comm],
+        env_adapter.subprocess, "run",
+        lambda *_a, **_k: SimpleNamespace(
+            returncode=0,
+            stdout=' -V:3.9 C:\\Users\\A User\\Python39\\python.exe\n -V:3.12 * C:\\Python312\\python.exe\n',
+        ),
     )
 
+    paths = env_adapter._windows_launcher_interpreters("py")
+
+    assert paths == (r"C:\Users\A User\Python39\python.exe", r"C:\Python312\python.exe")
+
+
+def test_discovery_uses_windows_launcher(monkeypatch):
+    monkeypatch.setattr(env_adapter, "os", SimpleNamespace(name="nt", environ={}, pathsep=";"))
+    monkeypatch.setattr(env_adapter.shutil, "which", lambda name: "py.exe" if name == "py" else None)
+    monkeypatch.setattr(env_adapter, "_windows_launcher_interpreters", lambda _exe: (r"C:\Custom Python\python39\python.exe",))
+    monkeypatch.setattr(env_adapter.Path, "is_file", lambda _path: True)
+    monkeypatch.setattr(env_adapter.Path, "resolve", lambda path: path)
+    monkeypatch.setattr(env_adapter, "_probe_python_version", lambda exe: (3, 9, 18) if "python39" in exe else None)
+    monkeypatch.setattr(env_adapter.sys, "executable", "host-python")
+    monkeypatch.setattr(env_adapter.sys, "_base_executable", "host-python", raising=False)
+
+    found = LocalEnvironmentAdapter().discover_python_candidates()
+
+    assert found == ((r"C:\Custom Python\python39\python.exe", (3, 9, 18)),)
+
+
+def test_create_venv_uses_selected_executable(monkeypatch, tmp_path):
+    selected = tmp_path / "python3.9"
+    selected.touch()
+    calls = []
+    monkeypatch.setattr(env_adapter.subprocess, "run", lambda cmd, **kwargs: calls.append(cmd))
+    monkeypatch.setattr(LocalEnvironmentAdapter, "_has_ipykernel", staticmethod(lambda _exe: True))
+    venv_dir = tmp_path / "kernel-venv"
+    venv_python = env_adapter._venv_python_path(venv_dir)
+    venv_python.parent.mkdir(parents=True)
+    venv_python.touch()
+
+    result = LocalEnvironmentAdapter().create_isolated_venv(str(venv_dir), str(selected))
+
+    assert calls[0][:3] == [str(selected), "-m", "venv"]
+    assert result == str(venv_python)
+
+
+def test_target_python_query_failure_is_not_replaced_by_host(monkeypatch):
     adapter = LocalEnvironmentAdapter()
-    target = tmp_path / "isolated" / "site-packages"
+    monkeypatch.setattr(env_adapter, "_probe_python_version", lambda _exe: None)
+    monkeypatch.setattr(
+        adapter, "get_host_python_version",
+        lambda: (_ for _ in ()).throw(AssertionError("host version must not be queried")),
+    )
 
-    result = adapter._provision_ipykernel_closure_from_host(target)
+    assert adapter.get_python_version("broken-python") is None
 
-    assert result is False
-    assert not target.exists()
+
+def test_target_wheel_tag_query_failure_is_not_replaced_by_host(monkeypatch):
+    monkeypatch.setattr(env_adapter, "_run_json_query", lambda *_a, **_k: None)
+
+    assert LocalEnvironmentAdapter().get_wheel_tags("python3.8") is None
+
+
+def test_failed_target_package_query_is_distinct_from_valid_empty_result(monkeypatch):
+    adapter = LocalEnvironmentAdapter()
+    monkeypatch.setattr(env_adapter, "_run_json_query", lambda *_a, **_k: None)
+    assert adapter.get_installed_packages("python3.7") is None
+
+    monkeypatch.setattr(env_adapter, "_run_json_query", lambda *_a, **_k: {})
+    assert adapter.get_installed_packages("python3.7") == {}
+
+
+def test_failed_target_stdlib_query_is_distinct_from_valid_empty_result(monkeypatch):
+    adapter = LocalEnvironmentAdapter()
+    monkeypatch.setattr(env_adapter, "_run_json_query", lambda *_a, **_k: None)
+    assert adapter.get_stdlib_modules("python3.9") is None
+
+    monkeypatch.setattr(env_adapter, "_run_json_query", lambda *_a, **_k: [])
+    assert adapter.get_stdlib_modules("python3.9") == frozenset()
+
+
+def _prepare_venv_test(
+    tmp_path,
+    monkeypatch,
+    has_kernel_results,
+    *,
+    pip_results=((1, "no cached wheel"), (0, "")),
+):
+    selected = tmp_path / "python3.6"
+    venv_dir = tmp_path / "kernel-venv"
+    venv_python = env_adapter._venv_python_path(venv_dir)
+    venv_python.parent.mkdir(parents=True)
+    venv_python.touch()
+    calls = []
+    install_results = iter(pip_results)
+
+    def run(command, **kwargs):
+        calls.append((command, kwargs))
+        if "install" in command:
+            code, error = next(install_results)
+            if code == "timeout":
+                raise env_adapter.subprocess.TimeoutExpired(command, kwargs["timeout"])
+            return SimpleNamespace(returncode=code, stdout="", stderr=error)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(env_adapter.subprocess, "run", run)
+    monkeypatch.setattr(
+        LocalEnvironmentAdapter,
+        "_has_ipykernel",
+        staticmethod(lambda _exe: next(has_kernel_results)),
+    )
+    monkeypatch.setattr(env_adapter.shutil, "copy2", lambda *_a, **_k: pytest.fail("host package copy attempted"))
+    return selected, venv_dir, venv_python, calls
+
+
+def test_ipykernel_install_uses_selected_interpreters_pip_resolver(tmp_path, monkeypatch):
+    has_results = iter([False, False, True])
+    selected, venv_dir, venv_python, calls = _prepare_venv_test(
+        tmp_path, monkeypatch, has_results,
+        pip_results=((1, "no cached wheel"), (0, "installed compatible release")),
+    )
+    adapter = LocalEnvironmentAdapter()
+
+    result = adapter.create_isolated_venv(str(venv_dir), str(selected), network_timeout=2)
+
+    assert result == str(venv_python)
+    assert calls[0][0][:3] == [str(selected), "-m", "venv"]
+    assert "--system-site-packages" not in calls[0][0]
+    pip_calls = [command for command, _kwargs in calls if "install" in command]
+    assert len(pip_calls) == 2
+    assert all(command[0] == str(venv_python) for command in pip_calls)
+    assert all(command[-1] == "ipykernel" for command in pip_calls)
+    assert all("--only-binary=:all:" in command for command in pip_calls)
+    assert all("--no-deps" not in command for command in pip_calls)
+
+
+@pytest.mark.parametrize(
+    ("offline_error", "online_error", "expected_code", "expected_detail"),
+    [
+        (
+            "no cached wheel",
+            "ERROR: No matching distribution found for ipykernel",
+            "ipykernel_no_compatible_binary",
+            "No matching distribution found",
+        ),
+        (
+            "no cached wheel",
+            "Ignored releases require a different Python version (Requires-Python >=3.8)",
+            "ipykernel_requires_python_incompatible",
+            "Requires-Python",
+        ),
+        (
+            "no cached wheel",
+            "Could not fetch URL: Connection timed out",
+            "ipykernel_install_network_error",
+            "Could not fetch URL",
+        ),
+        (
+            "no cached wheel",
+            "Permission denied while writing site-packages",
+            "ipykernel_install_environment_error",
+            "Permission denied",
+        ),
+        (
+            "no cached wheel",
+            "subprocess-exited-with-error; details unavailable",
+            "ipykernel_installation_failed",
+            "subprocess-exited-with-error",
+        ),
+    ],
+)
+def test_ipykernel_install_classifies_pip_failure(
+    tmp_path, monkeypatch, offline_error, online_error, expected_code, expected_detail
+):
+    has_results = iter([False, False, False])
+    selected, venv_dir, _venv_python, calls = _prepare_venv_test(
+        tmp_path, monkeypatch, has_results,
+        pip_results=(
+            (1, offline_error),
+            (1, online_error),
+        ),
+    )
+    adapter = LocalEnvironmentAdapter()
+
+    with pytest.raises(KernelExecutionError) as exc_info:
+        adapter.create_isolated_venv(str(venv_dir), str(selected), network_timeout=2)
+
+    assert expected_code in str(exc_info.value)
+    assert expected_detail in str(exc_info.value)
+    pip_calls = [command for command, _kwargs in calls if "install" in command]
+    assert len(pip_calls) == 2
+    assert all(command[0] == str(env_adapter._venv_python_path(venv_dir)) for command in pip_calls)
+
+
+def test_ipykernel_install_timeout_is_classified_as_network_error(tmp_path, monkeypatch):
+    selected, venv_dir, _venv_python, _calls = _prepare_venv_test(
+        tmp_path,
+        monkeypatch,
+        iter([False, False, False]),
+        pip_results=((1, "no cached wheel"), ("timeout", "")),
+    )
+
+    with pytest.raises(KernelExecutionError) as exc_info:
+        LocalEnvironmentAdapter().create_isolated_venv(
+            str(venv_dir), str(selected), network_timeout=2
+        )
+
+    assert "ipykernel_install_network_error" in str(exc_info.value)
+    assert "online pip install timed out" in str(exc_info.value)
+
+
+def test_ipykernel_install_does_not_copy_host_packages(tmp_path, monkeypatch):
+    selected, venv_dir, _venv_python, calls = _prepare_venv_test(
+        tmp_path, monkeypatch, iter([False, False, False]),
+        pip_results=(
+            (1, "no cached wheel"),
+            (1, "No matching distribution found for ipykernel"),
+        ),
+    )
+    adapter = LocalEnvironmentAdapter()
+    monkeypatch.setattr(
+        adapter,
+        "get_host_python_version",
+        lambda: pytest.fail("host Python must not participate in kernel setup"),
+    )
+
+    with pytest.raises(KernelExecutionError, match="ipykernel_no_compatible_binary"):
+        adapter.create_isolated_venv(str(venv_dir), str(selected), network_timeout=2)
+
+    assert len([command for command, _kwargs in calls if "install" in command]) == 2
+    assert not hasattr(adapter, "_provision_ipykernel_closure_from_host")

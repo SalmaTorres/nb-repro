@@ -123,14 +123,14 @@ class EnvironmentPort(Protocol):
         self,
         target_version: tuple[int, int, int] | None = None,
     ) -> tuple[tuple[str, tuple[int, int, int]], ...]:
-        """Discover local Python 3.12+ executables paired with their (major, minor, micro) versions."""
+        """Discover local Python 3.6+ kernel interpreters and their versions."""
         ...
 
     def discover_python_interpreters(
         self,
         target_version: tuple[int, int, int] | None = None,
     ) -> tuple[str, ...]:
-        """Discover local Python 3.12+ interpreters compatible with target_version."""
+        """Discover Python 3.6+ interpreters, optionally matching target_version's minor."""
         ...
 
     def create_isolated_venv(
@@ -146,20 +146,20 @@ class EnvironmentPort(Protocol):
         """Build a sanitized environment whitelist anchored to venv_dir and workdir."""
         ...
 
-    def get_python_version(self, python_executable: str) -> tuple[int, int, int]:
-        """Probe (major, minor, micro) version of python_executable."""
+    def get_python_version(self, python_executable: str) -> tuple[int, int, int] | None:
+        """Probe the target Python version, or return None when unavailable."""
         ...
 
-    def get_stdlib_modules(self, python_executable: str) -> frozenset[str]:
-        """Return stdlib module names reported by python_executable."""
+    def get_stdlib_modules(self, python_executable: str) -> frozenset[str] | None:
+        """Return target stdlib names, or None when the query is unavailable."""
         ...
 
-    def get_wheel_tags(self, python_executable: str) -> tuple[str, ...]:
-        """Return ordered PEP 425/600 wheel tags supported by python_executable."""
+    def get_wheel_tags(self, python_executable: str) -> tuple[str, ...] | None:
+        """Return target wheel tags, or None when the query is unavailable."""
         ...
 
-    def get_installed_packages(self, python_executable: str) -> dict[str, str]:
-        """Return normalized installed package names mapped to versions inside the venv."""
+    def get_installed_packages(self, python_executable: str) -> dict[str, str] | None:
+        """Return target installed packages, or None when metadata cannot be queried."""
         ...
 
     def install_wheel_package(
@@ -207,7 +207,7 @@ class PackageRegistryPort(Protocol):
         package_name: str,
         network_timeout: float = 15.0,
     ) -> Mapping[str, Any]:
-        """Retrieve JSON metadata for package_name from PyPI within network_timeout."""
+        """Retrieve PyPI metadata; empty mapping means not found, malformed payloads raise."""
         ...
 
     def download_wheel(

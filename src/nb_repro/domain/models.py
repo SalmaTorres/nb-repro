@@ -113,6 +113,10 @@ class RegistryLookupError(RuntimeError):
     """Controlled domain exception for PyPI lookup, network, or wheel integrity errors."""
 
 
+class InvalidRegistryMetadataError(RegistryLookupError):
+    """A successful registry response did not contain usable project metadata."""
+
+
 @dataclass(frozen=True, slots=True)
 class CellOutput:
     """Immutable representation of a Jupyter code cell output."""

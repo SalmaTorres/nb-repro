@@ -1,0 +1,10 @@
+﻿notebook_id,repositorio,ruta_notebook,version_python,kernel,modulo_faltante,dependencia_declarada,resultado_instalacion,resultado_ejecucion,observaciones
+1600,maxvthof/EcN_model,notebooks/4.2_Curation_reactions_balance.ipynb,3.7.9,python3,cobra,S?,,,
+2815,avsastry/modulome-workflow,5_characterize_iModulons/3_manual_iModulon_curation.ipynb,3.8.2,python3,pymodulon,S?,,,
+21943,gitter-lab/t-cell-classification,transfer_learning.ipynb,3.6.8,python3,cv2,"S?, como opencv-python",,,
+23624,arvidl/lvv-ri,notebooks/0.0-test.ipynb,3.7.4,lvv-ri,tzlocal,S?,,,
+107,csabaiBio/RBD-AlphaFold2-structures-and-phenotypic-information,SARS-CoV-2-RBD_DMS_Omicron/process_ccs_Wuhan_Hu_1.ipynb,3.8.13,no-kernel,alignparse,S?,,,
+6506,volkamerlab/teachopencadd,teachopencadd/talktorials/T018_automated_cadd_pipeline/talktorial.ipynb,3.9.12,python3,pandas,No identificado,,,
+8959,maxcorlabs/Corona_Cost_Effectiveness,vaccination_life_savings_paper/vaccinations_life_savings_in_israel-Copy1.ipynb,3.8.0,python3,makedalytics,No identificado,,,
+3814,NREL/PV_ICE,docs/tutorials/12 - Evaluating Agent-Based-Modeling waste-management scenarios using PV ICE.ipynb,3.8.8,python3,sklearn,No identificado,,,
+4251,EyringMLClimateGroup/behrens22james_SPCAM_VED,reproducing-PNAS-network.ipynb,3.6.8,python3,netCDF4,"S?, en entornos del repositorio",,,

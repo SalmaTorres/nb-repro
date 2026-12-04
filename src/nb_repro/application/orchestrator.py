@@ -28,6 +28,7 @@ from nb_repro.domain.models import (
     ExecutionStatus,
     Inconsistency,
     InconsistencyCategory,
+    InvalidRegistryMetadataError,
     KernelExecutionError,
     NotebookDoc,
     NotebookReadError,
@@ -136,13 +137,11 @@ class ReproducibilityOrchestrator:
                 doc,
                 available_interpreters=candidates,
                 host_version=host_version,
+                allow_host_fallback=False,
             )
             if validation.selected_executable is not None:
                 return validation, validation.selected_executable
-            interpreters = self._env_port.discover_python_interpreters(
-                validation.detected_python_version
-            )
-            return validation, (interpreters[0] if interpreters else None)
+            return validation, None
 
         validation = validate_notebook(doc, host_version=host_version)
         interpreters = self._env_port.discover_python_interpreters(
@@ -168,13 +167,11 @@ class ReproducibilityOrchestrator:
             python_executable=python_executable,
         )
 
-    def _get_stdlib_modules(self, python_exe: str) -> frozenset[str]:
+    def _get_stdlib_modules(self, python_exe: str) -> frozenset[str] | None:
         getter = getattr(self._env_port, "get_stdlib_modules", None)
         if callable(getter):
             return getter(python_exe)
-        import sys
-
-        return frozenset(sys.stdlib_module_names)
+        return None
 
     def _has_local_module(self, workdir: str, module_name: str) -> bool:
         checker = getattr(self._fs_port, "has_local_module", None)
@@ -182,25 +179,27 @@ class ReproducibilityOrchestrator:
             return bool(checker(workdir, module_name))
         return False
 
-    def _get_installed_packages(self, python_exe: str) -> dict[str, str]:
+    def _get_installed_packages(self, python_exe: str) -> dict[str, str] | None:
         getter = getattr(self._env_port, "get_installed_packages", None)
         if callable(getter):
-            return dict(getter(python_exe))
-        return {}
+            packages = getter(python_exe)
+            return dict(packages) if packages is not None else None
+        return None
 
-    def _get_python_version(self, python_exe: str) -> tuple[int, int, int]:
+    def _get_python_version(
+        self, python_exe: str
+    ) -> tuple[int, int, int] | None:
         getter = getattr(self._env_port, "get_python_version", None)
         if callable(getter):
             return getter(python_exe)
-        return self._env_port.get_host_python_version()
+        return None
 
-    def _get_wheel_tags(self, python_exe: str) -> tuple[str, ...]:
+    def _get_wheel_tags(self, python_exe: str) -> tuple[str, ...] | None:
         getter = getattr(self._env_port, "get_wheel_tags", None)
         if callable(getter):
-            return tuple(getter(python_exe))
-        from packaging.tags import sys_tags
-
-        return tuple(str(t) for t in sys_tags())
+            tags = getter(python_exe)
+            return tuple(tags) if tags is not None else None
+        return None
 
     def _attempt_dependency_treatment(
         self,
@@ -235,6 +234,17 @@ class ReproducibilityOrchestrator:
         attempted_modules.add(top_module)
 
         stdlib_modules = self._get_stdlib_modules(venv_python)
+        if stdlib_modules is None:
+            return (
+                False,
+                failure.to_inconsistency(
+                    cycle_number=cycle_number,
+                    resolution_status=ResolutionStatus.UNRESOLVED,
+                    detail="Could not query standard-library modules from the target interpreter.",
+                    extra_evidence={"decision": "target_stdlib_query_unavailable"},
+                ),
+                None,
+            )
         has_local = self._has_local_module(workdir, missing_module)
         origin = evaluate_module_origin(
             top_module,
@@ -284,6 +294,17 @@ class ReproducibilityOrchestrator:
 
         pkg_name = origin.candidate_packages[0]
         installed_pkgs = self._get_installed_packages(venv_python)
+        if installed_pkgs is None:
+            return (
+                False,
+                failure.to_inconsistency(
+                    cycle_number=cycle_number,
+                    resolution_status=ResolutionStatus.UNRESOLVED,
+                    detail="Could not query installed packages from the target interpreter.",
+                    extra_evidence={"decision": "target_installed_packages_query_unavailable"},
+                ),
+                None,
+            )
         if canonicalize_name(pkg_name) in installed_pkgs:
             return (
                 False,
@@ -307,6 +328,21 @@ class ReproducibilityOrchestrator:
             metadata = self._registry_port.get_package_metadata(
                 pkg_name,
                 network_timeout=config.network_timeout,
+            )
+        except InvalidRegistryMetadataError as exc:
+            return (
+                False,
+                failure.to_inconsistency(
+                    cycle_number=cycle_number,
+                    resolution_status=ResolutionStatus.UNRESOLVED,
+                    detail=f"Invalid PyPI metadata for {pkg_name!r}: {exc}",
+                    extra_evidence={
+                        "decision": "invalid_or_insufficient_metadata",
+                        "package_name": pkg_name,
+                        "error": str(exc),
+                    },
+                ),
+                None,
             )
         except RegistryLookupError as exc:
             return (
@@ -342,6 +378,29 @@ class ReproducibilityOrchestrator:
 
         target_py_ver = self._get_python_version(venv_python)
         supported_tags = self._get_wheel_tags(venv_python)
+        unavailable_queries = []
+        if target_py_ver is None:
+            unavailable_queries.append("python_version")
+        if supported_tags is None:
+            unavailable_queries.append("wheel_tags")
+        if unavailable_queries:
+            return (
+                False,
+                failure.to_inconsistency(
+                    cycle_number=cycle_number,
+                    resolution_status=ResolutionStatus.UNRESOLVED,
+                    detail=(
+                        "Cannot select a wheel because target-interpreter queries failed: "
+                        + ", ".join(unavailable_queries)
+                        + "."
+                    ),
+                    extra_evidence={
+                        "decision": "target_compatibility_query_unavailable",
+                        "unavailable_queries": unavailable_queries,
+                    },
+                ),
+                None,
+            )
         selection = select_compatible_wheel(
             metadata,
             package_name=pkg_name,
@@ -349,15 +408,26 @@ class ReproducibilityOrchestrator:
             supported_tags=supported_tags,
         )
         if selection.selected is None:
+            reason_details = {
+                "incompatible_python_version": "all usable wheels require a different Python version",
+                "no_compatible_wheel": "no wheel matches the target interpreter's compatibility tags",
+                "source_distribution_only": "only source distributions are available; source builds are disabled",
+                "release_without_usable_files": "the published releases contain no usable files",
+                "invalid_or_insufficient_metadata": "the release metadata is incomplete or invalid",
+                "invalid_metadata": "the registry release metadata is invalid",
+                "no_releases_found": "the package has no releases with files",
+            }
             return (
                 False,
                 failure.to_inconsistency(
                     cycle_number=cycle_number,
                     resolution_status=ResolutionStatus.UNRESOLVED,
                     detail=(
-                        f"No compatible binary wheel for {pkg_name!r} on Python "
+                        f"Cannot install {pkg_name!r}: "
+                        f"{reason_details.get(selection.reason, selection.reason)} "
+                        f"(Python "
                         f"{target_py_ver[0]}.{target_py_ver[1]}.{target_py_ver[2]} "
-                        f"({selection.reason})."
+                        f"; {selection.reason})."
                     ),
                     extra_evidence={
                         "decision": selection.reason,

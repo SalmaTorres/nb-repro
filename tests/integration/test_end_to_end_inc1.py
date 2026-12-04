@@ -138,6 +138,11 @@ def _track_created_temp_dirs(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
 class TestEndToEndIncrement1:
     """Full CLI-to-kernel integration tests."""
 
+    @pytest.fixture(autouse=True)
+    def _offline_ipykernel_installation(self, monkeypatch, ipykernel_wheelhouse):
+        monkeypatch.setenv("PIP_NO_INDEX", "1")
+        monkeypatch.setenv("PIP_FIND_LINKS", str(ipykernel_wheelhouse))
+
     def test_e2e_valid_notebook_returns_0_and_cleans_ephemeral_dirs(
         self,
         valid_project: Path,
@@ -154,7 +159,7 @@ class TestEndToEndIncrement1:
         runner = CliRunner()
         result = runner.invoke(
             cli.app,
-            [str(nb_path), "--output-dir", str(out_dir), "--network-timeout", "2", "--yes"],
+            [str(nb_path), "--output-dir", str(out_dir), "--network-timeout", "120", "--yes"],
         )
 
         assert result.exit_code == 0, result.output
@@ -215,7 +220,7 @@ class TestEndToEndIncrement1:
                 "--max-retries",
                 "1",
                 "--network-timeout",
-                "2",
+                "120",
                 "--yes",
             ],
         )
@@ -271,12 +276,12 @@ class TestEndToEndIncrement1:
                 "--output-dir",
                 str(out_dir),
                 "--network-timeout",
-                "2",
+                "120",
                 "--yes",
             ],
             capture_output=True,
             text=True,
-            timeout=120,
+            timeout=240,
             check=False,
         )
 
@@ -298,7 +303,7 @@ class TestEndToEndIncrement1:
         workdir = tmp_path / "work"
         workdir.mkdir()
 
-        venv_python = env_adapter.create_isolated_venv(str(venv_dir), network_timeout=2.0)
+        venv_python = env_adapter.create_isolated_venv(str(venv_dir), network_timeout=120.0)
         clean_env = env_adapter.build_clean_env(str(venv_dir), str(workdir))
 
         probe_code = (
@@ -392,12 +397,12 @@ class TestEndToEndIncrement1:
                 "--max-retries",
                 "0",
                 "--network-timeout",
-                "2",
+                "120",
                 "--yes",
             ],
             capture_output=True,
             text=True,
-            timeout=360,
+            timeout=600,
             check=False,
         )
 

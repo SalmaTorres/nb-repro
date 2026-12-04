@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from collections.abc import Callable, Mapping
 from typing import Any
 
 import pytest
 
 from nb_repro.adapters.secondary.env_adapter import LocalEnvironmentAdapter
+from nb_repro.adapters.secondary import kernel_adapter
 from nb_repro.adapters.secondary.kernel_adapter import JupyterKernelAdapter
 from nb_repro.application.orchestrator import ReproducibilityOrchestrator
 from nb_repro.domain.models import (
@@ -480,6 +482,50 @@ class TestOrchestratorStateMachine:
 
 class TestEnvAndKernelConsolidation:
     """Verify clean env whitelist and iopub consolidation/truncation rules."""
+
+    def test_kernel_adapter_redirects_all_kernel_standard_streams(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _FakeClient:
+            async def start_channels(self) -> None:
+                pass
+
+            async def wait_for_ready(self, timeout: float) -> None:
+                pass
+
+            def stop_channels(self) -> None:
+                pass
+
+        class _FakeManager:
+            def __init__(self) -> None:
+                self.start_kwargs: dict[str, Any] | None = None
+
+            async def start_kernel(self, **kwargs: Any) -> None:
+                self.start_kwargs = kwargs
+
+            def client(self) -> _FakeClient:
+                return _FakeClient()
+
+            async def is_alive(self) -> bool:
+                return False
+
+            async def cleanup_resources(self) -> None:
+                pass
+
+        manager = _FakeManager()
+        monkeypatch.setattr(kernel_adapter, "AsyncKernelManager", lambda: manager)
+        adapter = JupyterKernelAdapter()
+
+        try:
+            adapter.start("python", ".", {"PATH": "path"})
+            assert manager.start_kwargs is not None
+            assert manager.start_kwargs["cwd"] == "."
+            assert manager.start_kwargs["env"] == {"PATH": "path"}
+            assert manager.start_kwargs["stdin"] == subprocess.DEVNULL
+            assert manager.start_kwargs["stdout"] == subprocess.DEVNULL
+            assert manager.start_kwargs["stderr"] == subprocess.DEVNULL
+        finally:
+            adapter.shutdown()
 
     def test_build_clean_env_whitelist(self, tmp_path: Any) -> None:
         adapter = LocalEnvironmentAdapter()
