@@ -1,5 +1,6 @@
 # Entornos virtuales
 .venv/
+.venv312/
 venv/
 env/
 
@@ -22,3 +23,7 @@ htmlcov/
 .ipynb_checkpoints/
 .DS_Store
 Thumbs.db
+
+# Repositorios externos utilizados como datos de prueba
+/behrens22james_SPCAM_VED/
+/lvv-ri/
