@@ -27,3 +27,6 @@ Thumbs.db
 # Repositorios externos utilizados como datos de prueba
 /behrens22james_SPCAM_VED/
 /lvv-ri/
+
+# Entorno virtual de Linux
+.venv-linux/

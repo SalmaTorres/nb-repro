@@ -296,8 +296,11 @@ class TestEndToEndIncrement1:
         assert report["effective_config"]["rtol"] == 1e-5
         assert report["effective_config"]["atol"] == 1e-8
 
-    def test_e2e_isolated_venv_prevents_host_package_leakage(self, tmp_path: Path) -> None:
+    def test_e2e_isolated_venv_prevents_host_package_leakage(
+        self, tmp_path: Path
+    ) -> None:
         """Verify isolated venv uses its own interpreter and does not expose host packages."""
+
         env_adapter = LocalEnvironmentAdapter()
         venv_dir = tmp_path / "isolated_venv"
         workdir = tmp_path / "work"

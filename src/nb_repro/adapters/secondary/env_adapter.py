@@ -335,7 +335,7 @@ class LocalEnvironmentAdapter:
                     env=pip_env,
                     capture_output=True,
                     text=True,
-                    timeout=network_timeout + 5.0,
+                    timeout=max(60.0, network_timeout * 6.0),
                     check=False,
                 )
                 if online_result.returncode != 0:
@@ -508,7 +508,7 @@ print(json.dumps(packages))
                 env=pip_env,
                 capture_output=True,
                 text=True,
-                timeout=max(15.0, network_timeout * 4.0),
+                timeout=max(180.0, network_timeout * 12.0),
                 check=False,
             )
         except subprocess.TimeoutExpired as exc:

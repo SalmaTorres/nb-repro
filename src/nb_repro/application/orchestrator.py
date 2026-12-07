@@ -12,7 +12,11 @@ from pathlib import Path
 from packaging.utils import canonicalize_name
 
 from nb_repro.domain.comparator import ComparisonResult, compare_notebooks
-from nb_repro.domain.dependency_manager import evaluate_module_origin, select_compatible_wheel
+from nb_repro.domain.dependency_manager import (
+    evaluate_module_origin,
+    is_module_provided_by_wheel,
+    select_compatible_wheel,
+)
 from nb_repro.domain.exception_classifier import ClassifiedFailure, classify_first_failed_cell
 from nb_repro.domain.interpreter_selector import (
     ValidationResult,
@@ -245,12 +249,14 @@ class ReproducibilityOrchestrator:
                 ),
                 None,
             )
+        target_py_ver = self._get_python_version(venv_python)
         has_local = self._has_local_module(workdir, missing_module)
         origin = evaluate_module_origin(
             top_module,
             stdlib_modules=stdlib_modules,
             has_local_module=has_local,
             optional_package_hint=failure.optional_package_hint,
+            target_python_version=target_py_ver,
         )
 
         if not origin.is_external_candidate:
@@ -376,7 +382,6 @@ class ReproducibilityOrchestrator:
                 None,
             )
 
-        target_py_ver = self._get_python_version(venv_python)
         supported_tags = self._get_wheel_tags(venv_python)
         unavailable_queries = []
         if target_py_ver is None:
@@ -470,7 +475,7 @@ class ReproducibilityOrchestrator:
                 None,
             )
 
-        if origin.requires_record_verification and top_module not in provided_modules:
+        if not is_module_provided_by_wheel(origin, provided_modules):
             return (
                 False,
                 failure.to_inconsistency(
@@ -533,8 +538,11 @@ class ReproducibilityOrchestrator:
             True,
             failure.to_inconsistency(
                 cycle_number=cycle_number,
-                resolution_status=ResolutionStatus.RESOLVED,
-                detail=f"Installed {installed_spec} into isolated venv.",
+                resolution_status=ResolutionStatus.DETECTED,
+                detail=(
+                    f"Installed {installed_spec} into isolated venv; "
+                    "awaiting notebook re-execution to verify the dependency."
+                ),
                 extra_evidence={
                     "decision": "installed_verified_wheel",
                     "package_name": wheel_cand.package_name,
@@ -651,16 +659,23 @@ class ReproducibilityOrchestrator:
         cycles: list[CycleRecord] = []
         all_inconsistencies: list[Inconsistency] = []
         installed_dependencies: list[str] = []
-        attempted_modules: set[str] = set()
-        last_comparison: ComparisonResult | None = None
         temp_dirs: list[str] = []
+        attempted_modules: set[str] = set()
+        pending_dependency: tuple[ClassifiedFailure, Inconsistency] | None = None
+        last_comparison: ComparisonResult | None = None
         cleaned_dirs: set[str] = set()
         venv_dir: str | None = None
         venv_python: str | None = None
-        max_cycles = 1 + config.max_retries
+        max_diagnostic_cycles = 1 + config.max_retries
 
         try:
-            for attempt in range(1, max_cycles + 1):
+            for attempt in range(1, max_diagnostic_cycles + 2):
+
+                # Allow one additional cycle only to verify a successfully
+                # installed dependency.
+                if attempt > max_diagnostic_cycles and pending_dependency is None:
+                    break
+
                 if time.monotonic() >= doc_deadline:
                     timeout_inc = Inconsistency(
                         category=InconsistencyCategory.UNKNOWN,
@@ -759,6 +774,105 @@ class ReproducibilityOrchestrator:
                         if comparison.failed_cells > 0
                         else None
                     )
+
+                    # Verify the dependency installed in the previous cycle.
+                    if pending_dependency is not None:
+                        pending_failure, pending_inc = pending_dependency
+
+                        original_cell_result = next(
+                            (
+                                result
+                                for result in comparison.cell_results
+                                if result.index == pending_failure.cell_index
+                                and (
+                                    pending_failure.cell_id is None
+                                    or result.cell_id == pending_failure.cell_id
+                                )
+                            ),
+                            None,
+                        )
+
+                        verified_status: ResolutionStatus | None = None
+                        verification_detail: str | None = None
+
+                        if original_cell_result is not None and (
+                            original_cell_result.status
+                            in {
+                                ExecutionStatus.MATCHED,
+                                ExecutionStatus.MISMATCHED,
+                            }
+                        ):
+                            verified_status = ResolutionStatus.RESOLVED
+                            verification_detail = (
+                                f"Dependency verified after re-execution: "
+                                f"the original cell no longer fails."
+                            )
+
+                        elif (
+                            original_cell_result is not None
+                            and original_cell_result.status is ExecutionStatus.FAILED
+                            and classified_failure is not None
+                            and classified_failure.cell_index == pending_failure.cell_index
+                            and classified_failure.cell_id == pending_failure.cell_id
+                            and classified_failure.ename == pending_failure.ename
+                            and classified_failure.missing_module
+                            == pending_failure.missing_module
+                            and classified_failure.evalue == pending_failure.evalue
+                        ):
+                            verified_status = ResolutionStatus.UNRESOLVED
+                            verification_detail = (
+                                "Dependency remains unresolved: the original "
+                                "dependency error persists after re-execution."
+                            )
+
+                        elif (
+                            original_cell_result is not None
+                            and original_cell_result.status is ExecutionStatus.FAILED
+                            and classified_failure is not None
+                            and classified_failure.cell_index == pending_failure.cell_index
+                            and classified_failure.cell_id == pending_failure.cell_id
+                            and classified_failure.category is InconsistencyCategory.DEPENDENCY
+                            and classified_failure.treatable_dependency
+                            and classified_failure.top_module is not None
+                            and classified_failure.top_module != pending_failure.top_module
+                        ):
+                            verified_status = ResolutionStatus.RESOLVED
+                            verification_detail = (
+                                f"Dependency {pending_failure.top_module!r} verified after "
+                                f"re-execution: execution progressed to a different missing "
+                                f"module ({classified_failure.missing_module!r})."
+                            )
+
+                        if verified_status is not None:
+                            updated_inc = replace(
+                                pending_inc,
+                                resolution_status=verified_status,
+                                detail=verification_detail,
+                            )
+
+                            all_inconsistencies = [
+                                updated_inc if item is pending_inc else item
+                                for item in all_inconsistencies
+                            ]
+
+                            cycles = [
+                                replace(
+                                    cycle,
+                                    inconsistencies=tuple(
+                                        updated_inc if item is pending_inc else item
+                                        for item in cycle.inconsistencies
+                                    ),
+                                )
+                                if any(
+                                    item is pending_inc
+                                    for item in cycle.inconsistencies
+                                )
+                                else cycle
+                                for cycle in cycles
+                            ]
+
+                        pending_dependency = None
+
                     classified_inconsistency: Inconsistency | None = None
 
                     if comparison.exact_match:
@@ -777,6 +891,7 @@ class ReproducibilityOrchestrator:
                             classified_failure is not None
                             and classified_failure.treatable_dependency
                             and self._registry_port is not None
+                            and attempt <= max_diagnostic_cycles
                         ):
                             treated_ok, classified_inconsistency, installed_spec = (
                                 self._attempt_dependency_treatment(
@@ -791,19 +906,38 @@ class ReproducibilityOrchestrator:
                             )
                             if installed_spec is not None:
                                 installed_dependencies.append(installed_spec)
-                            should_retry_after_cleanup = treated_ok and (attempt < max_cycles)
+
+                            if (
+                                treated_ok
+                                and installed_spec is not None
+                                and classified_inconsistency is not None
+                            ):
+                                pending_dependency = (
+                                    classified_failure,
+                                    classified_inconsistency,
+                                )
+
+                            # A successful installation must always be verified by re-execution.
+                            should_retry_after_cleanup = treated_ok and installed_spec is not None
                         elif classified_failure is not None:
+                            extra_ev = (
+                                {"decision": "max_retries_exhausted"}
+                                if (
+                                    classified_failure.treatable_dependency
+                                    and self._registry_port is not None
+                                    and attempt > max_diagnostic_cycles
+                                )
+                                else None
+                            )
                             classified_inconsistency = classified_failure.to_inconsistency(
                                 cycle_number=attempt,
                                 resolution_status=ResolutionStatus.UNRESOLVED,
+                                extra_evidence=extra_ev,
                             )
                             if classified_failure.category is InconsistencyCategory.DEPENDENCY:
-                                # Non-installable ImportError / module_not_a_package should not loop
                                 should_retry_after_cleanup = False
                             else:
-                                should_retry_after_cleanup = attempt < max_cycles
-                        else:
-                            should_retry_after_cleanup = attempt < max_cycles
+                                should_retry_after_cleanup = attempt < max_diagnostic_cycles
                     else:
                         cycle_status = ExecutionStatus.MISMATCHED
                         cycle_err = None
@@ -943,6 +1077,16 @@ class ReproducibilityOrchestrator:
 
         if not integrity_ok:
             final_status = ExecutionStatus.ABORTED
+            exact_match = False
+        elif (
+            cycles
+            and cycles[-1].status in {
+                ExecutionStatus.TIMEOUT,
+                ExecutionStatus.FAILED,
+            }
+            and not cycles[-1].cell_results
+        ):
+            final_status = cycles[-1].status
             exact_match = False
         elif last_comparison.exact_match:
             final_status = ExecutionStatus.MATCHED

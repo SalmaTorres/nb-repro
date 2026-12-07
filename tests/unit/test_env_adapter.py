@@ -164,7 +164,13 @@ def _prepare_venv_test(
     return selected, venv_dir, venv_python, calls
 
 
-def test_ipykernel_install_uses_selected_interpreters_pip_resolver(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("network_timeout", "expected_process_timeout"),
+    [(2.0, 60.0), (20.0, 120.0)],
+)
+def test_ipykernel_install_uses_selected_interpreters_pip_resolver(
+    tmp_path, monkeypatch, network_timeout, expected_process_timeout
+):
     has_results = iter([False, False, True])
     selected, venv_dir, venv_python, calls = _prepare_venv_test(
         tmp_path, monkeypatch, has_results,
@@ -172,7 +178,7 @@ def test_ipykernel_install_uses_selected_interpreters_pip_resolver(tmp_path, mon
     )
     adapter = LocalEnvironmentAdapter()
 
-    result = adapter.create_isolated_venv(str(venv_dir), str(selected), network_timeout=2)
+    result = adapter.create_isolated_venv(str(venv_dir), str(selected), network_timeout)
 
     assert result == str(venv_python)
     assert calls[0][0][:3] == [str(selected), "-m", "venv"]
@@ -184,6 +190,11 @@ def test_ipykernel_install_uses_selected_interpreters_pip_resolver(tmp_path, mon
     assert all("--only-binary=:all:" in command for command in pip_calls)
     assert all("--no-deps" not in command for command in pip_calls)
 
+    pip_call_kwargs = [
+        kwargs for command, kwargs in calls if "install" in command
+    ]
+    assert len(pip_call_kwargs) == 2
+    assert pip_call_kwargs[1]["timeout"] == expected_process_timeout
 
 @pytest.mark.parametrize(
     ("offline_error", "online_error", "expected_code", "expected_detail"),
@@ -280,3 +291,58 @@ def test_ipykernel_install_does_not_copy_host_packages(tmp_path, monkeypatch):
 
     assert len([command for command, _kwargs in calls if "install" in command]) == 2
     assert not hasattr(adapter, "_provision_ipykernel_closure_from_host")
+
+@pytest.mark.parametrize(
+    ("network_timeout", "expected_pip_timeout", "expected_process_timeout"),
+    [
+        (2.0, "2", 180.0),
+        (15.0, "15", 180.0),
+        (20.0, "20", 240.0),
+    ],
+)
+def test_install_wheel_package_uses_separate_network_and_process_timeouts(
+    monkeypatch,
+    network_timeout,
+    expected_pip_timeout,
+    expected_process_timeout,
+):
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append((command, kwargs))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(env_adapter.subprocess, "run", fake_run)
+
+    result = LocalEnvironmentAdapter().install_wheel_package(
+        "/tmp/venv/bin/python",
+        "/tmp/example_package.whl",
+        network_timeout=network_timeout,
+    )
+
+    assert result == (True, "")
+    assert len(calls) == 1
+
+    command, kwargs = calls[0]
+    assert command[command.index("--timeout") + 1] == expected_pip_timeout
+    assert command[command.index("--retries") + 1] == "0"
+    assert kwargs["timeout"] == expected_process_timeout
+    assert kwargs["check"] is False
+    assert kwargs["env"]["PIP_REQUIRE_VIRTUALENV"] == "1"
+
+
+def test_install_wheel_package_classifies_process_timeout(monkeypatch):
+    def fake_run(command, **kwargs):
+        raise env_adapter.subprocess.TimeoutExpired(
+            command, kwargs["timeout"]
+        )
+
+    monkeypatch.setattr(env_adapter.subprocess, "run", fake_run)
+
+    result = LocalEnvironmentAdapter().install_wheel_package(
+        "/tmp/venv/bin/python",
+        "/tmp/example_package.whl",
+        network_timeout=15.0,
+    )
+
+    assert result == (False, "pip install timed out after 180.0s")

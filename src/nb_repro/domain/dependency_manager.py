@@ -48,8 +48,22 @@ CURATED_IMPORT_TO_PACKAGE: Mapping[str, str] = {
 
 # Known ambiguous import names that map to multiple competing PyPI distributions
 AMBIGUOUS_IMPORT_CANDIDATES: Mapping[str, tuple[str, ...]] = {
+    "azure": ("azure-core", "azure-storage-blob", "azure-identity"),
+    "backports": ("backports.zoneinfo", "backports.tarfile", "backports.cached-property"),
     "google": ("protobuf", "google-cloud-core", "google-auth"),
+    "jaraco": ("jaraco.classes", "jaraco.functools", "jaraco.text"),
     "mpl_toolkits": ("matplotlib", "basemap"),
+    "opentelemetry": ("opentelemetry-api", "opentelemetry-sdk"),
+    "repoze": ("repoze.lru", "repoze.who"),
+    "ruamel": ("ruamel.yaml", "ruamel.base"),
+    "sphinxcontrib": ("sphinxcontrib-applehelp", "sphinxcontrib-htmlhelp", "sphinxcontrib-jsmath"),
+    "zope": ("zope.interface", "zope.event", "zope.component"),
+}
+
+# Standard-library modules removed in Python 3.12 (PEP 632)
+RETIRED_STDLIB_MODULES: Mapping[str, tuple[int, int]] = {
+    "distutils": (3, 12),
+    "imp": (3, 12),
 }
 
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
@@ -100,6 +114,7 @@ def evaluate_module_origin(
     has_local_module: bool,
     optional_package_hint: str | None = None,
     extra_catalog: Mapping[str, str | tuple[str, ...]] | None = None,
+    target_python_version: tuple[int, int, int] | None = None,
 ) -> ModuleOriginDecision:
     """Filter stdlib/local modules and determine candidate PyPI packages without assuming identity."""
     clean_mod = top_module.strip()
@@ -116,6 +131,16 @@ def evaluate_module_origin(
             reason="standard_library_module",
             top_module=clean_mod,
         )
+
+    if clean_mod in RETIRED_STDLIB_MODULES:
+        removed_in = RETIRED_STDLIB_MODULES[clean_mod]
+        if target_python_version is None or target_python_version[:2] >= removed_in:
+            return ModuleOriginDecision(
+                is_external_candidate=False,
+                reason="retired_stdlib_module_python_incompatibility",
+                top_module=clean_mod,
+                mapping_source="pep632_retired_stdlib",
+            )
 
     if has_local_module:
         return ModuleOriginDecision(
@@ -193,6 +218,23 @@ def evaluate_module_origin(
         mapping_source="pypi_record_verified",
         requires_record_verification=True,
     )
+
+
+def is_module_provided_by_wheel(
+    origin: ModuleOriginDecision,
+    provided_modules: frozenset[str],
+) -> bool:
+    """Verify whether the wheel's RECORD/top_level modules satisfy the missing import."""
+    if not origin.requires_record_verification:
+        return True
+    if origin.top_module in provided_modules:
+        return True
+    if origin.mapping_source == "optional_dependency_hint" and origin.candidate_packages:
+        hint_pkg = canonicalize_name(origin.candidate_packages[0])
+        for mod_name, dist_name in CURATED_IMPORT_TO_PACKAGE.items():
+            if canonicalize_name(dist_name) == hint_pkg and mod_name in provided_modules:
+                return True
+    return False
 
 
 class _RequiresPythonStatus(Enum):

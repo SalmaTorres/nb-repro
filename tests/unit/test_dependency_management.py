@@ -13,6 +13,7 @@ from nb_repro.adapters.secondary import pypi_adapter
 from nb_repro.adapters.secondary.pypi_adapter import PyPIRegistryAdapter
 from nb_repro.domain.dependency_manager import (
     evaluate_module_origin,
+    is_module_provided_by_wheel,
     select_compatible_wheel,
 )
 from nb_repro.domain.exception_classifier import (
@@ -25,6 +26,7 @@ from nb_repro.domain.models import (
     CodeCell,
     DocumentReport,
     ExecutionStatus,
+    KernelExecutionError,
     InconsistencyCategory,
     InvalidRegistryMetadataError,
     NotebookDoc,
@@ -147,14 +149,63 @@ class TestDependencyMappingAndWheelSelection:
         assert decision.candidate_packages == (expected_pkg,)
         assert decision.mapping_source == "curated_catalog"
 
-    def test_ambiguous_mapping_is_rejected(self) -> None:
+    @pytest.mark.parametrize("mod", ["google", "mpl_toolkits", "azure", "zope", "jaraco", "backports", "ruamel", "sphinxcontrib"])
+    def test_ambiguous_mapping_is_rejected(self, mod: str) -> None:
         decision = evaluate_module_origin(
-            "google",
+            mod,
             stdlib_modules=frozenset(),
             has_local_module=False,
         )
         assert decision.is_external_candidate is False
         assert decision.is_ambiguous is True
+        assert decision.reason == "ambiguous_import_mapping"
+
+    @pytest.mark.parametrize("mod", ["distutils", "imp"])
+    def test_retired_stdlib_modules_are_rejected_without_pypi(self, mod: str) -> None:
+        # On Python 3.12+, removed stdlib modules are not in stdlib_modules -> PEP 632 rejection
+        decision_312 = evaluate_module_origin(
+            mod,
+            stdlib_modules=frozenset({"json", "sys"}),
+            has_local_module=False,
+            target_python_version=(3, 12, 0),
+        )
+        assert decision_312.is_external_candidate is False
+        assert decision_312.is_ambiguous is False
+        assert decision_312.reason == "retired_stdlib_module_python_incompatibility"
+
+        # On older Python where it still exists in stdlib_modules, stdlib check applies first
+        decision_38 = evaluate_module_origin(
+            mod,
+            stdlib_modules=frozenset({"json", "sys", mod}),
+            has_local_module=False,
+            target_python_version=(3, 8, 10),
+        )
+        assert decision_38.is_external_candidate is False
+        assert decision_38.reason == "standard_library_module"
+
+    def test_optional_dependency_hint_matches_curated_package_module_in_record(self) -> None:
+        decision = evaluate_module_origin(
+            "beautifulsoup4",
+            stdlib_modules=frozenset(),
+            has_local_module=False,
+            optional_package_hint="beautifulsoup4",
+        )
+        assert is_module_provided_by_wheel(decision, frozenset({"bs4"})) is True
+        assert is_module_provided_by_wheel(decision, frozenset({"unrelated"})) is False
+
+    def test_optional_dependency_hint_does_not_match_distribution_name_as_module(self) -> None:
+        decision = evaluate_module_origin(
+            "example_package",
+            stdlib_modules=frozenset(),
+            has_local_module=False,
+            optional_package_hint="example-package",
+        )
+        assert is_module_provided_by_wheel(
+            decision, frozenset({"example_package"})
+        ) is True
+        assert is_module_provided_by_wheel(
+            decision, frozenset({"example-package"})
+        ) is False
 
     def test_select_compatible_wheel_filters_yanked_sdist_python_req_and_tags(self) -> None:
         metadata = {
@@ -661,6 +712,43 @@ class _ScriptedKernel:
         pass
 
 
+class _PerCellScriptedKernel:
+    def __init__(
+        self,
+        outputs_by_cycle: dict[int, dict[str, tuple[CellOutput, ...]]],
+    ) -> None:
+        self.outputs_by_cycle = outputs_by_cycle
+        self.cycle = 0
+
+    def start(
+        self,
+        python_executable: str,
+        cwd: str,
+        env: Mapping[str, str],
+        startup_timeout: float = 30.0,
+    ) -> None:
+        self.cycle += 1
+
+    def execute_cell(
+        self,
+        cell: CodeCell,
+        cell_timeout: float,
+        max_output_bytes: int,
+    ) -> CodeCell:
+        outs = self.outputs_by_cycle[self.cycle][cell.id]
+        return CodeCell(
+            id=cell.id,
+            index=cell.index,
+            source=cell.source,
+            execution_count=1,
+            outputs=outs,
+        )
+
+    def shutdown(self) -> None:
+        pass
+
+
+
 def _yaml_metadata() -> dict[str, Any]:
     return {
         "info": {"name": "PyYAML", "requires_python": ">=3.8"},
@@ -714,7 +802,7 @@ class TestOrchestratorDependencyTreatment:
         orchestrator = ReproducibilityOrchestrator(fs, env, kernel, registry_port=registry)
         report = orchestrator.verify_notebook(
             "/repo/nb.ipynb",
-            config=RuntimeConfig(max_retries=3),
+            config=RuntimeConfig(max_retries=2),
             safety_confirmed=True,
         )
 
@@ -753,7 +841,14 @@ class TestOrchestratorDependencyTreatment:
         assert report.final_status is ExecutionStatus.FAILED
         assert len(report.cycles) == 2  # Did NOT keep looping up to 6 cycles
         assert len(env.install_calls) == 1
+        assert report.inconsistencies[0].resolution_status is ResolutionStatus.UNRESOLVED
         assert report.inconsistencies[-1].resolution_status is ResolutionStatus.UNRESOLVED
+
+        # The first cycle must reflect the final verification result too.
+        assert (
+            report.cycles[0].inconsistencies[0].resolution_status
+            is ResolutionStatus.UNRESOLVED
+        )
 
     def test_rejects_local_module_and_non_installable_import_error_without_querying_pypi(self) -> None:
         doc = _sample_doc("import my_local_mod")
@@ -842,3 +937,666 @@ class TestOrchestratorDependencyTreatment:
         assert rep_pip.final_status is ExecutionStatus.FAILED
         assert len(rep_pip.cycles) == 1
         assert rep_pip.inconsistencies[0].evidence["decision"] == "pip_install_failed"
+
+
+    def test_verifies_installed_dependency_when_no_retries_are_allowed(self) -> None:
+        doc = _sample_doc()
+        fs = _MockFS(doc)
+        env = _MockEnv()
+        registry = _MockRegistry(
+            metadata_by_pkg={"PyYAML": _yaml_metadata()},
+            wheel_modules=frozenset({"yaml"}),
+        )
+        kernel = _ScriptedKernel(
+            {
+                1: (
+                    CellOutput(
+                        output_type="error",
+                        ename="ModuleNotFoundError",
+                        evalue="No module named 'yaml'",
+                    ),
+                ),
+                2: (
+                    CellOutput(
+                        output_type="stream",
+                        name="stdout",
+                        text="ok\n",
+                    ),
+                ),
+            }
+        )
+
+        orchestrator = ReproducibilityOrchestrator(
+            fs, env, kernel, registry_port=registry
+        )
+        report = orchestrator.verify_notebook(
+            "/repo/nb.ipynb",
+            config=RuntimeConfig(max_retries=0),
+            safety_confirmed=True,
+        )
+
+        # Se ejecuta el ciclo inicial y una reejecución de verificación.
+        assert len(report.cycles) == 2
+        assert kernel.cycle == 2
+
+        # La dependencia se instala una sola vez.
+        assert len(env.install_calls) == 1
+        assert report.installed_dependencies == ("PyYAML==6.0.2",)
+
+        # La segunda ejecución supera el error original.
+        assert report.final_status is ExecutionStatus.MATCHED
+        assert report.exact_match is True
+
+        # La inconsistencia termina resuelta.
+        assert len(report.inconsistencies) == 1
+        assert (
+            report.inconsistencies[0].resolution_status
+            is ResolutionStatus.RESOLVED
+        )
+
+        # El primer ciclo refleja también el estado final actualizado.
+        assert (
+            report.cycles[0].inconsistencies[0].resolution_status
+            is ResolutionStatus.RESOLVED
+        )
+
+    def test_resolves_dependency_and_detects_next_cell_error(self) -> None:
+        doc = NotebookDoc(
+            path="/repo/nb.ipynb",
+            cells=(
+                CodeCell(
+                    id="c1",
+                    index=0,
+                    source="import yaml\nprint('ok')",
+                    outputs=(
+                        CellOutput(
+                            output_type="stream",
+                            name="stdout",
+                            text="ok\n",
+                        ),
+                    ),
+                ),
+                CodeCell(
+                    id="c2",
+                    index=1,
+                    source="print('second cell')",
+                    outputs=(
+                        CellOutput(
+                            output_type="stream",
+                            name="stdout",
+                            text="second ok\n",
+                        ),
+                    ),
+                ),
+            ),
+            metadata={
+                "language_info": {
+                    "name": "python",
+                    "version": "3.12.0",
+                }
+            },
+        )
+
+        fs = _MockFS(doc)
+        env = _MockEnv()
+        registry = _MockRegistry(
+            metadata_by_pkg={"PyYAML": _yaml_metadata()},
+            wheel_modules=frozenset({"yaml"}),
+        )
+
+        kernel = _PerCellScriptedKernel(
+            {
+                1: {
+                    "c1": (
+                        CellOutput(
+                            output_type="error",
+                            ename="ModuleNotFoundError",
+                            evalue="No module named 'yaml'",
+                        ),
+                    ),
+                    "c2": (
+                        CellOutput(
+                            output_type="stream",
+                            name="stdout",
+                            text="second ok\n",
+                        ),
+                    ),
+                },
+                2: {
+                    "c1": (
+                        CellOutput(
+                            output_type="stream",
+                            name="stdout",
+                            text="ok\n",
+                        ),
+                    ),
+                    "c2": (
+                        CellOutput(
+                            output_type="error",
+                            ename="ValueError",
+                            evalue="invalid value",
+                        ),
+                    ),
+                },
+                3: {
+                    "c1": (
+                        CellOutput(
+                            output_type="stream",
+                            name="stdout",
+                            text="ok\n",
+                        ),
+                    ),
+                    "c2": (
+                        CellOutput(
+                            output_type="error",
+                            ename="ValueError",
+                            evalue="invalid value",
+                        ),
+                    ),
+                },
+            }
+        )
+
+        orchestrator = ReproducibilityOrchestrator(
+            fs,
+            env,
+            kernel,
+            registry_port=registry,
+        )
+
+        report = orchestrator.verify_notebook(
+            "/repo/nb.ipynb",
+            config=RuntimeConfig(max_retries=2),
+            safety_confirmed=True,
+        )
+
+        assert report.final_status is ExecutionStatus.FAILED
+        assert len(report.cycles) == 3
+        assert len(env.install_calls) == 1
+        assert report.installed_dependencies == ("PyYAML==6.0.2",)
+
+        # La dependencia original fue resuelta tras reejecutar c1.
+        assert report.inconsistencies[0].resolution_status is ResolutionStatus.RESOLVED
+        assert report.inconsistencies[0].cell_id == "c1"
+        assert report.inconsistencies[0].cycle_number == 1
+
+        # El ValueError independiente se registra en los ciclos 2 y 3.
+        assert len(report.inconsistencies) == 3
+
+        for inconsistency, cycle_number in zip(
+            report.inconsistencies[1:], (2, 3)
+        ):
+            assert inconsistency.cell_id == "c2"
+            assert "ValueError" in inconsistency.manifestation
+            assert inconsistency.resolution_status is ResolutionStatus.UNRESOLVED
+            assert inconsistency.cycle_number == cycle_number
+
+        # El primer ciclo también refleja el estado final de la dependencia.
+        assert (
+            report.cycles[0].inconsistencies[0].resolution_status
+            is ResolutionStatus.RESOLVED
+        )
+
+    def test_ambiguous_module_is_not_queried_or_installed(self) -> None:
+        doc = _sample_doc("import google")
+        fs = _MockFS(doc)
+        env = _MockEnv()
+        registry = _MockRegistry()
+        kernel = _ScriptedKernel(
+            {
+                1: (
+                    CellOutput(
+                        output_type="error",
+                        ename="ModuleNotFoundError",
+                        evalue="No module named 'google'",
+                    ),
+                )
+            }
+        )
+
+        orchestrator = ReproducibilityOrchestrator(
+            fs, env, kernel, registry_port=registry
+        )
+        report = orchestrator.verify_notebook(
+            "/repo/nb.ipynb",
+            RuntimeConfig(),
+            safety_confirmed=True,
+        )
+
+        assert report.final_status is ExecutionStatus.FAILED
+        assert len(report.cycles) == 1
+        assert registry.queried_packages == []
+        assert env.install_calls == []
+
+        inconsistency = report.inconsistencies[0]
+        assert inconsistency.resolution_status is ResolutionStatus.AMBIGUOUS
+        assert inconsistency.evidence["decision"] == "ambiguous_import_mapping"
+        assert inconsistency.evidence["candidate_packages"]
+
+
+    def test_does_not_reinstall_dependency_when_verification_fails_with_no_retries(self) -> None:
+        doc = _sample_doc()
+        fs = _MockFS(doc)
+        env = _MockEnv()
+        registry = _MockRegistry(
+            metadata_by_pkg={"PyYAML": _yaml_metadata()},
+            wheel_modules=frozenset({"yaml"}),
+        )
+        kernel = _ScriptedKernel(
+            {
+                1: (
+                    CellOutput(
+                        output_type="error",
+                        ename="ModuleNotFoundError",
+                        evalue="No module named 'yaml'",
+                    ),
+                ),
+                2: (
+                    CellOutput(
+                        output_type="error",
+                        ename="ModuleNotFoundError",
+                        evalue="No module named 'yaml'",
+                    ),
+                ),
+            }
+        )
+
+        orchestrator = ReproducibilityOrchestrator(
+            fs, env, kernel, registry_port=registry
+        )
+        report = orchestrator.verify_notebook(
+            "/repo/nb.ipynb",
+            config=RuntimeConfig(max_retries=0),
+            safety_confirmed=True,
+        )
+
+        assert len(report.cycles) == 2
+        assert kernel.cycle == 2
+        assert len(env.install_calls) == 1
+
+        assert report.final_status is ExecutionStatus.FAILED
+        assert len(report.inconsistencies) == 2
+
+        dependency_inconsistencies = [
+            item
+            for item in report.inconsistencies
+            if item.category is InconsistencyCategory.DEPENDENCY
+        ]
+
+        assert len(dependency_inconsistencies) == 2
+        assert all(
+            item.resolution_status is ResolutionStatus.UNRESOLVED
+            for item in dependency_inconsistencies
+        )
+
+        assert (
+            report.inconsistencies[0].resolution_status
+            is ResolutionStatus.UNRESOLVED
+        )
+        assert (
+            report.cycles[0].inconsistencies[0].resolution_status
+            is ResolutionStatus.UNRESOLVED
+        )
+
+    def test_keeps_dependency_detected_when_verification_is_inconclusive(self) -> None:
+        doc = _sample_doc()
+        fs = _MockFS(doc)
+        env = _MockEnv()
+        registry = _MockRegistry(
+            metadata_by_pkg={"PyYAML": _yaml_metadata()},
+            wheel_modules=frozenset({"yaml"}),
+        )
+        kernel = _ScriptedKernel(
+            {
+                1: (
+                    CellOutput(
+                        output_type="error",
+                        ename="ModuleNotFoundError",
+                        evalue="No module named 'yaml'",
+                    ),
+                ),
+                2: (
+                    CellOutput(
+                        output_type="error",
+                        ename="ValueError",
+                        evalue="Unexpected error during verification",
+                    ),
+                ),
+            }
+        )
+
+        orchestrator = ReproducibilityOrchestrator(
+            fs, env, kernel, registry_port=registry
+        )
+        report = orchestrator.verify_notebook(
+            "/repo/nb.ipynb",
+            config=RuntimeConfig(max_retries=0),
+            safety_confirmed=True,
+        )
+
+        assert len(report.cycles) == 2
+        assert kernel.cycle == 2
+        assert len(env.install_calls) == 1
+
+        assert report.final_status is ExecutionStatus.FAILED
+
+        dependency_inconsistencies = [
+            item
+            for item in report.inconsistencies
+            if item.category is InconsistencyCategory.DEPENDENCY
+        ]
+
+        assert len(dependency_inconsistencies) == 1
+        assert (
+            dependency_inconsistencies[0].resolution_status
+            is ResolutionStatus.DETECTED
+        )
+
+        assert (
+            report.cycles[0].inconsistencies[0].resolution_status
+            is ResolutionStatus.DETECTED
+        )
+
+    def test_reports_timeout_when_dependency_verification_times_out(self) -> None:
+        doc = _sample_doc()
+        fs = _MockFS(doc)
+        env = _MockEnv()
+        registry = _MockRegistry(
+            metadata_by_pkg={"PyYAML": _yaml_metadata()},
+            wheel_modules=frozenset({"yaml"}),
+        )
+
+        class _TimeoutOnSecondCycle(_ScriptedKernel):
+            def execute_cell(
+                self,
+                cell: CodeCell,
+                cell_timeout: float,
+                max_output_bytes: int,
+            ) -> CodeCell:
+                if self.cycle == 2:
+                    raise TimeoutError("Verification timed out")
+                return super().execute_cell(
+                    cell, cell_timeout, max_output_bytes
+                )
+
+        kernel = _TimeoutOnSecondCycle(
+            {
+                1: (
+                    CellOutput(
+                        output_type="error",
+                        ename="ModuleNotFoundError",
+                        evalue="No module named 'yaml'",
+                    ),
+                ),
+            }
+        )
+
+        orchestrator = ReproducibilityOrchestrator(
+            fs, env, kernel, registry_port=registry
+        )
+        report = orchestrator.verify_notebook(
+            "/repo/nb.ipynb",
+            config=RuntimeConfig(max_retries=0),
+            safety_confirmed=True,
+        )
+
+        assert len(report.cycles) == 2
+        assert kernel.cycle == 2
+        assert len(env.install_calls) == 1
+        assert report.cycles[-1].status is ExecutionStatus.TIMEOUT
+        assert report.final_status is ExecutionStatus.TIMEOUT
+
+        # La dependencia original queda DETECTED porque no pudo verificarse.
+        dependency_inconsistencies = [
+            item
+            for item in report.inconsistencies
+            if item.category is InconsistencyCategory.DEPENDENCY
+        ]
+
+        assert len(dependency_inconsistencies) == 1
+        assert (
+            dependency_inconsistencies[0].resolution_status
+            is ResolutionStatus.DETECTED
+        )
+
+        # El primer ciclo conserva también el estado DETECTED.
+        cycle_dependency_inconsistencies = [
+            item
+            for item in report.cycles[0].inconsistencies
+            if item.category is InconsistencyCategory.DEPENDENCY
+        ]
+
+        assert len(cycle_dependency_inconsistencies) == 1
+        assert (
+            cycle_dependency_inconsistencies[0].resolution_status
+            is ResolutionStatus.DETECTED
+        )
+
+    def test_reports_failed_when_dependency_verification_crashes(self) -> None:
+        doc = _sample_doc()
+        fs = _MockFS(doc)
+        env = _MockEnv()
+        registry = _MockRegistry(
+            metadata_by_pkg={"PyYAML": _yaml_metadata()},
+            wheel_modules=frozenset({"yaml"}),
+        )
+
+        class _CrashOnSecondCycle(_ScriptedKernel):
+            def execute_cell(
+                self,
+                cell: CodeCell,
+                cell_timeout: float,
+                max_output_bytes: int,
+            ) -> CodeCell:
+                if self.cycle == 2:
+                    raise KernelExecutionError("Kernel crashed")
+                return super().execute_cell(
+                    cell, cell_timeout, max_output_bytes
+                )
+
+        kernel = _CrashOnSecondCycle(
+            {
+                1: (
+                    CellOutput(
+                        output_type="error",
+                        ename="ModuleNotFoundError",
+                        evalue="No module named 'yaml'",
+                    ),
+                ),
+            }
+        )
+
+        orchestrator = ReproducibilityOrchestrator(
+            fs, env, kernel, registry_port=registry
+        )
+        report = orchestrator.verify_notebook(
+            "/repo/nb.ipynb",
+            config=RuntimeConfig(max_retries=0),
+            safety_confirmed=True,
+        )
+
+        assert len(report.cycles) == 2
+        assert kernel.cycle == 2
+        assert len(env.install_calls) == 1
+        assert report.cycles[-1].status is ExecutionStatus.FAILED
+        assert report.final_status is ExecutionStatus.FAILED
+
+        # La dependencia original queda DETECTED porque no pudo verificarse.
+        dependency_inconsistencies = [
+            item
+            for item in report.inconsistencies
+            if item.category is InconsistencyCategory.DEPENDENCY
+        ]
+
+        assert len(dependency_inconsistencies) == 1
+        assert (
+            dependency_inconsistencies[0].resolution_status
+            is ResolutionStatus.DETECTED
+        )
+
+        # El primer ciclo conserva también el estado DETECTED.
+        cycle_dependency_inconsistencies = [
+            item
+            for item in report.cycles[0].inconsistencies
+            if item.category is InconsistencyCategory.DEPENDENCY
+        ]
+
+        assert len(cycle_dependency_inconsistencies) == 1
+        assert (
+            cycle_dependency_inconsistencies[0].resolution_status
+            is ResolutionStatus.DETECTED
+        )
+
+    @pytest.mark.parametrize("mod", ["distutils", "imp"])
+    def test_orchestrator_rejects_retired_stdlib_module_without_querying_pypi(
+        self, mod: str
+    ) -> None:
+        doc = _sample_doc(f"import {mod}")
+        fs = _MockFS(doc)
+        env = _MockEnv()
+        registry = _MockRegistry()
+        kernel = _ScriptedKernel(
+            {
+                1: (
+                    CellOutput(
+                        output_type="error",
+                        ename="ModuleNotFoundError",
+                        evalue=f"No module named '{mod}'",
+                    ),
+                )
+            }
+        )
+
+        report = ReproducibilityOrchestrator(
+            fs, env, kernel, registry_port=registry
+        ).verify_notebook("/repo/nb.ipynb", RuntimeConfig(), safety_confirmed=True)
+
+        assert report.final_status is ExecutionStatus.FAILED
+        assert len(report.cycles) == 1
+        assert registry.queried_packages == []
+        assert env.install_calls == []
+        assert report.inconsistencies[0].resolution_status is ResolutionStatus.UNRESOLVED
+        assert (
+            report.inconsistencies[0].evidence["decision"]
+            == "retired_stdlib_module_python_incompatibility"
+        )
+
+    def test_same_cell_multiple_missing_imports_marks_first_resolved(self) -> None:
+        doc = _sample_doc("import yaml\nimport requests\nprint('ok')")
+        fs = _MockFS(doc)
+        env = _MockEnv()
+        requests_meta = {
+            "info": {"name": "requests", "requires_python": ">=3.8"},
+            "releases": {
+                "2.32.3": [
+                    {
+                        "filename": "requests-2.32.3-py3-none-any.whl",
+                        "packagetype": "bdist_wheel",
+                        "url": "https://example.test/requests-2.32.3-py3-none-any.whl",
+                        "digests": {"sha256": "b" * 64},
+                        "requires_python": ">=3.8",
+                        "yanked": False,
+                    }
+                ]
+            },
+        }
+        registry = _MockRegistry(
+            metadata_by_pkg={"PyYAML": _yaml_metadata(), "requests": requests_meta},
+            wheel_modules=frozenset({"yaml", "requests"}),
+        )
+        kernel = _ScriptedKernel(
+            {
+                1: (
+                    CellOutput(
+                        output_type="error",
+                        ename="ModuleNotFoundError",
+                        evalue="No module named 'yaml'",
+                    ),
+                ),
+                2: (
+                    CellOutput(
+                        output_type="error",
+                        ename="ModuleNotFoundError",
+                        evalue="No module named 'requests'",
+                    ),
+                ),
+                3: (
+                    CellOutput(
+                        output_type="stream",
+                        name="stdout",
+                        text="ok\n",
+                    ),
+                ),
+            }
+        )
+
+        report = ReproducibilityOrchestrator(
+            fs, env, kernel, registry_port=registry
+        ).verify_notebook(
+            "/repo/nb.ipynb",
+            config=RuntimeConfig(max_retries=2),
+            safety_confirmed=True,
+        )
+
+        assert report.final_status is ExecutionStatus.MATCHED
+        assert report.exact_match is True
+        assert len(report.cycles) == 3
+        assert report.installed_dependencies == ("PyYAML==6.0.2", "requests==2.32.3")
+        assert len(report.inconsistencies) == 2
+        assert report.inconsistencies[0].resolution_status is ResolutionStatus.RESOLVED
+        assert report.inconsistencies[1].resolution_status is ResolutionStatus.RESOLVED
+        assert (
+            report.cycles[0].inconsistencies[0].resolution_status
+            is ResolutionStatus.RESOLVED
+        )
+        assert (
+            report.cycles[1].inconsistencies[0].resolution_status
+            is ResolutionStatus.RESOLVED
+        )
+
+    def test_grace_verification_cycle_does_not_install_new_dependency_when_max_retries_zero(
+        self,
+    ) -> None:
+        doc = _sample_doc("import yaml\nimport requests\nprint('ok')")
+        fs = _MockFS(doc)
+        env = _MockEnv()
+        registry = _MockRegistry(
+            metadata_by_pkg={"PyYAML": _yaml_metadata()},
+            wheel_modules=frozenset({"yaml"}),
+        )
+        kernel = _ScriptedKernel(
+            {
+                1: (
+                    CellOutput(
+                        output_type="error",
+                        ename="ModuleNotFoundError",
+                        evalue="No module named 'yaml'",
+                    ),
+                ),
+                2: (
+                    CellOutput(
+                        output_type="error",
+                        ename="ModuleNotFoundError",
+                        evalue="No module named 'requests'",
+                    ),
+                ),
+            }
+        )
+
+        report = ReproducibilityOrchestrator(
+            fs, env, kernel, registry_port=registry
+        ).verify_notebook(
+            "/repo/nb.ipynb",
+            config=RuntimeConfig(max_retries=0),
+            safety_confirmed=True,
+        )
+
+        assert report.final_status is ExecutionStatus.FAILED
+        assert len(report.cycles) == 2
+        assert kernel.cycle == 2
+        assert registry.queried_packages == ["PyYAML"]
+        assert len(env.install_calls) == 1
+        assert report.installed_dependencies == ("PyYAML==6.0.2",)
+        assert report.inconsistencies[0].resolution_status is ResolutionStatus.RESOLVED
+        assert report.inconsistencies[1].resolution_status is ResolutionStatus.UNRESOLVED
+        assert report.inconsistencies[1].evidence["decision"] == "max_retries_exhausted"
