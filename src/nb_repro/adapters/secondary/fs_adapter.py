@@ -425,8 +425,7 @@ class FsAdapter:
         out_dir.mkdir(parents=True, exist_ok=True)
         dest_path = out_dir / filename
         payload = _to_json_compatible(report)
-        dest_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
-        return str(dest_path)
+        return self._write_json_atomically(payload, dest_path)
 
     def write_batch_report(
         self,
@@ -439,8 +438,7 @@ class FsAdapter:
         out_dir.mkdir(parents=True, exist_ok=True)
         dest_path = out_dir / filename
         payload = _to_json_compatible(report)
-        dest_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
-        return str(dest_path)
+        return self._write_json_atomically(payload, dest_path)
 
     def cleanup_temp_dir(self, path: str, delete_retries: int = 3) -> bool:
         """Remove a temporary directory with bounded retries."""
@@ -459,6 +457,38 @@ class FsAdapter:
                     return False
                 time.sleep(0.05 * (attempt + 1))
         return False
+
+    def _write_json_atomically(self, payload: Any, dest_path: Path) -> str:
+        """Write JSON atomically, preserving any existing destination on failure."""
+        temp_path: str | None = None
+
+        try:
+            fd, temp_path = tempfile.mkstemp(
+                dir=dest_path.parent,
+                prefix=f".{dest_path.name}.",
+                suffix=".tmp",
+            )
+
+            with os.fdopen(fd, "w", encoding="utf-8") as temp_file:
+                json.dump(payload, temp_file, indent=2, ensure_ascii=False)
+                temp_file.write("\n")
+
+            os.replace(temp_path, dest_path)
+            temp_path = None
+            return str(dest_path)
+
+        except BaseException as write_error:
+            if temp_path is not None:
+                try:
+                    os.unlink(temp_path)
+                except FileNotFoundError:
+                    pass
+                except OSError as cleanup_error:
+                    write_error.add_note(
+                        f"Could not remove temporary report file "
+                        f"{temp_path}: {cleanup_error}"
+                    )
+            raise
 
 
 FsNotebookAdapter = FsAdapter

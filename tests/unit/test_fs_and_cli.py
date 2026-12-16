@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -326,6 +327,154 @@ class TestFsAdapter:
         assert parsed["cycles"][0]["cell_results"][0]["executed_outputs"][0]["data"] == {
             "text/plain": "42"
         }
+
+    def test_write_report_preserves_existing_file_when_atomic_replace_fails(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter = FsAdapter()
+        out_dir = tmp_path / "reports"
+        out_dir.mkdir()
+        dest = out_dir / "report.json"
+
+        original_content = '{"previous": "report"}'
+        dest.write_text(original_content, encoding="utf-8")
+
+        report = DocumentReport(
+            document_path="demo.ipynb",
+            safety_confirmed=True,
+            initial_sha256="abc123",
+            final_sha256="abc123",
+            final_status=ExecutionStatus.MATCHED,
+            exact_match=True,
+        )
+
+        def fail_replace(source: str, destination: str | Path) -> None:
+            raise OSError("Simulated replacement failure")
+
+        monkeypatch.setattr(
+            "nb_repro.adapters.secondary.fs_adapter.os.replace",
+            fail_replace,
+        )
+
+        with pytest.raises(OSError, match="Simulated replacement failure"):
+            adapter.write_report(report, str(out_dir))
+
+        assert dest.read_text(encoding="utf-8") == original_content
+        assert list(out_dir.iterdir()) == [dest]
+
+    def test_write_report_leaves_no_temporary_files(self, tmp_path: Path) -> None:
+        adapter = FsAdapter()
+        out_dir = tmp_path / "reports"
+
+        report = DocumentReport(
+            document_path="demo.ipynb",
+            safety_confirmed=True,
+            initial_sha256="abc123",
+            final_sha256="abc123",
+            final_status=ExecutionStatus.MATCHED,
+            exact_match=True,
+        )
+
+        written_path = Path(adapter.write_report(report, str(out_dir)))
+
+        assert written_path.is_file()
+        assert json.loads(written_path.read_text(encoding="utf-8"))["document_path"] == "demo.ipynb"
+        assert list(out_dir.iterdir()) == [written_path]
+
+    def test_write_batch_report_creates_json_atomically(self, tmp_path: Path) -> None:
+        adapter = FsAdapter()
+        out_dir = tmp_path / "batch_reports"
+
+        report = BatchReport(
+            target_path="demo/",
+            safety_confirmed=True,
+            total_documents=2,
+            matched_documents=1,
+            mismatched_documents=0,
+            failed_documents=1,
+            skipped_documents=0,
+            document_reports=(),
+        )
+
+        written_path = Path(adapter.write_batch_report(report, str(out_dir)))
+
+        assert written_path.is_file()
+        parsed = json.loads(written_path.read_text(encoding="utf-8"))
+
+        assert parsed["target_path"] == "demo/"
+        assert parsed["total_documents"] == 2
+        assert parsed["matched_documents"] == 1
+        assert parsed["failed_documents"] == 1
+        assert list(out_dir.iterdir()) == [written_path]
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX file permissions only")
+    def test_write_report_uses_restrictive_permissions(self, tmp_path: Path) -> None:
+        import stat
+
+        adapter = FsAdapter()
+        out_dir = tmp_path / "reports"
+
+        report = DocumentReport(
+            document_path="demo.ipynb",
+            safety_confirmed=True,
+            initial_sha256="abc123",
+            final_sha256="abc123",
+            final_status=ExecutionStatus.MATCHED,
+            exact_match=True,
+        )
+
+        written_path = Path(adapter.write_report(report, str(out_dir)))
+
+        mode = stat.S_IMODE(written_path.stat().st_mode)
+        assert mode == 0o600
+
+    def test_cleanup_failure_does_not_hide_atomic_write_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter = FsAdapter()
+        out_dir = tmp_path / "reports"
+        out_dir.mkdir()
+
+        temporary_files: list[str] = []
+
+        def fail_replace(source: str, destination: str | Path) -> None:
+            raise OSError("Original write failure")
+
+        def fail_unlink(path: str | Path) -> None:
+            temporary_files.append(str(path))
+            raise OSError("Temporary cleanup failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                "nb_repro.adapters.secondary.fs_adapter.os.replace",
+                fail_replace,
+            )
+            patch.setattr(
+                "nb_repro.adapters.secondary.fs_adapter.os.unlink",
+                fail_unlink,
+            )
+
+            with pytest.raises(OSError, match="Original write failure") as exc_info:
+                adapter.write_report(
+                    DocumentReport(
+                        document_path="demo.ipynb",
+                        safety_confirmed=True,
+                        initial_sha256="abc123",
+                        final_sha256="abc123",
+                        final_status=ExecutionStatus.MATCHED,
+                        exact_match=True,
+                    ),
+                    str(out_dir),
+                )
+
+        assert any(
+            "Temporary cleanup failure" in note
+            for note in exc_info.value.__notes__
+        )
+
+        # Eliminar el temporal que deliberadamente no pudo limpiarse.
+        for path in temporary_files:
+            Path(path).unlink(missing_ok=True)
 
 
 class TestCliPrimaryAdapter:
