@@ -668,6 +668,7 @@ class ReproducibilityOrchestrator:
         venv_python: str | None = None
         max_diagnostic_cycles = 1 + config.max_retries
         provisioning_error: str | None = None
+        cleanup_failures = 0
 
         try:
             for attempt in range(1, max_diagnostic_cycles + 2):
@@ -1036,8 +1037,12 @@ class ReproducibilityOrchestrator:
 
                 # Clean dirty copy before attempting next cycle (preserving validated venv)
                 if workdir not in cleaned_dirs:
-                    self._fs_port.cleanup_temp_dir(workdir, delete_retries=config.delete_retries)
-                    cleaned_dirs.add(workdir)
+                    cleanup_succeeded = self._fs_port.cleanup_temp_dir(
+                        workdir,
+                        delete_retries=config.delete_retries,
+                    )
+                    if cleanup_succeeded:
+                        cleaned_dirs.add(workdir)
         finally:
             try:
                 self._kernel_port.shutdown()
@@ -1046,16 +1051,24 @@ class ReproducibilityOrchestrator:
             for temp_dir in reversed(temp_dirs):
                 if temp_dir not in cleaned_dirs:
                     try:
-                        self._fs_port.cleanup_temp_dir(
+                        cleanup_succeeded = self._fs_port.cleanup_temp_dir(
                             temp_dir,
                             delete_retries=config.delete_retries,
                         )
-                        cleaned_dirs.add(temp_dir)
+                        if cleanup_succeeded:
+                            cleaned_dirs.add(temp_dir)
+                        else:
+                            cleanup_failures += 1
                     except Exception:  # noqa: BLE001
-                        pass
+                        cleanup_failures += 1
 
         final_sha256 = self._fs_port.compute_directory_sha256(source_dir)
         notes: list[str] = []
+        if cleanup_failures:
+            notes.append(
+                "One or more temporary directories could not be removed "
+                "after all cleanup attempts."
+            )
         integrity_ok = final_sha256 == initial_sha256
         if not integrity_ok:
             notes.append(

@@ -785,3 +785,35 @@ class TestEnvAndKernelConsolidation:
                 cell_timeout=0.15,
                 max_output_bytes=4096,
             )
+
+    def test_cleanup_failure_is_reported_without_losing_execution_report(self) -> None:
+        doc = _sample_valid_doc()
+        fs = FakeFileSystemPort(doc)
+        env = FakeEnvironmentPort(fs_port=fs)
+        kernel = FakeKernelPort()
+
+        cleanup_calls: list[str] = []
+
+        def fail_cleanup(path: str, delete_retries: int = 3) -> bool:
+            cleanup_calls.append(path)
+            return False
+
+        fs.cleanup_temp_dir = fail_cleanup  # type: ignore[method-assign]
+
+        orchestrator = ReproducibilityOrchestrator(
+            fs_port=fs,
+            env_port=env,
+            kernel_port=kernel,
+        )
+
+        report = orchestrator.verify_notebook(
+            notebook_path="/repo/demo.ipynb",
+            config=RuntimeConfig(),
+            safety_confirmed=True,
+            output_dir="/out",
+        )
+
+        assert report.final_status is ExecutionStatus.MATCHED
+        assert len(fs.written_reports) == 1
+        assert len(cleanup_calls) >= 2
+        assert any("cleanup" in note.lower() for note in report.notes)
