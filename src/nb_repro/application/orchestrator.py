@@ -667,6 +667,7 @@ class ReproducibilityOrchestrator:
         venv_dir: str | None = None
         venv_python: str | None = None
         max_diagnostic_cycles = 1 + config.max_retries
+        provisioning_error: str | None = None
 
         try:
             for attempt in range(1, max_diagnostic_cycles + 2):
@@ -703,12 +704,24 @@ class ReproducibilityOrchestrator:
 
                 if venv_dir is None or venv_python is None:
                     venv_dir = f"{workdir}_venv"
-                    temp_dirs.append(venv_dir)
-                    venv_python = self._create_venv(
-                        venv_dir,
-                        python_executable=selected_python,
-                        network_timeout=config.network_timeout,
-                    )
+                    temp_dirs.append(venv_dir)   
+                    try:
+                        venv_python = self._create_venv(
+                            venv_dir,
+                            python_executable=selected_python,
+                            network_timeout=config.network_timeout,
+                        )
+                    except KernelExecutionError as exc:
+                        provisioning_error = str(exc)
+
+                        provisioning_inc = Inconsistency(
+                            category=InconsistencyCategory.UNKNOWN,
+                            manifestation="EnvironmentProvisioningError",
+                            resolution_status=ResolutionStatus.UNRESOLVED,
+                            detail=provisioning_error,
+                        )
+                        all_inconsistencies.append(provisioning_inc)
+                        break
 
                 clean_env = self._env_port.build_clean_env(venv_dir, workdir)
                 cycle_started_at = _utc_now_iso()
@@ -1050,6 +1063,10 @@ class ReproducibilityOrchestrator:
             )
 
         if last_comparison is None:
+            if provisioning_error is not None:
+                notes.append(
+                    f"Isolated environment provisioning failed: {provisioning_error}"
+                )
             last_status = cycles[-1].status if cycles else ExecutionStatus.FAILED
             if not integrity_ok:
                 last_status = ExecutionStatus.ABORTED

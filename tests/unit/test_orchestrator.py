@@ -478,6 +478,55 @@ class TestOrchestratorStateMachine:
 
         assert report.final_status is ExecutionStatus.MATCHED
         assert env.selected_executables == ["/usr/bin/python3.13"]
+ 
+    def test_environment_provisioning_failure_generates_report_and_cleans_up(self) -> None:
+        doc = _sample_valid_doc()
+        fs = FakeFileSystemPort(doc)
+        env = FakeEnvironmentPort(fs_port=fs)
+
+        def fail_venv(
+            venv_dir: str,
+            python_executable: str | None = None,
+            network_timeout: float = 15.0,
+        ) -> str:
+            env.created_venvs.append(venv_dir)
+            env.selected_executables.append(python_executable)
+            fs.active_temp_dirs.add(venv_dir)
+            raise KernelExecutionError("ipykernel_install_network_error")
+
+        env.create_isolated_venv = fail_venv  # type: ignore[method-assign]
+
+        kernel = FakeKernelPort()
+        orchestrator = ReproducibilityOrchestrator(
+            fs_port=fs,
+            env_port=env,
+            kernel_port=kernel,
+        )
+
+        report = orchestrator.verify_notebook(
+            notebook_path="/repo/demo.ipynb",
+            config=RuntimeConfig(),
+            safety_confirmed=True,
+            output_dir="/out",
+        )
+
+        assert report.final_status is ExecutionStatus.FAILED
+        assert report.failed_cells == len(doc.cells)
+        assert report.cycles == ()
+        assert len(report.inconsistencies) == 1
+        assert report.inconsistencies[0].manifestation == "EnvironmentProvisioningError"
+        assert report.inconsistencies[0].resolution_status.value == "unresolved"
+        assert report.inconsistencies[0].detail is not None
+        assert "ipykernel_install_network_error" in report.inconsistencies[0].detail
+        assert any(
+            "Isolated environment provisioning failed" in note
+            and "ipykernel_install_network_error" in note
+            for note in report.notes
+        )
+        assert len(fs.written_reports) == 1
+        assert len(fs.written_reports) == 1
+        assert fs.active_temp_dirs == set()
+        assert kernel.start_calls == []
 
 
 class TestEnvAndKernelConsolidation:
