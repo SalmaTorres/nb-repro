@@ -386,6 +386,28 @@ class TestInterpreterSelector:
         assert result.is_valid is False
         assert result.skip_reason is SkipReason.SYNTAX_INCOMPATIBLE
 
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "%time x = 1",
+            "!echo hello",
+            "%%bash\necho hello",
+        ],
+    )
+    def test_ipython_syntax_is_accepted_by_grammar_check(
+        self,
+        source: str,
+    ) -> None:
+        doc = self._make_doc(
+            source=source,
+            metadata={"language_info": {"name": "python", "version": "3.12.0"}},
+        )
+
+        result = validate_notebook(doc, host_version=(3, 12, 0))
+
+        assert result.is_valid is True
+        assert result.skip_reason is None
+
     def test_pep695_syntax_rejected_when_host_is_3_11(self) -> None:
         doc = self._make_doc(
             source="type Vector = list[float]",

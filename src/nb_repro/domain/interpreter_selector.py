@@ -12,6 +12,8 @@ import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from IPython.core.interactiveshell import InteractiveShell
+
 from nb_repro.domain.models import NotebookDoc, SkipReason
 
 _VERSION_RE = re.compile(
@@ -253,14 +255,16 @@ def _check_grammar_compatibility(
     runtime_py = (sys.version_info.major, sys.version_info.minor)
     target_py = (target_version[0], target_version[1])
 
+    shell = InteractiveShell.instance()
     for cell in doc.cells:
         if not cell.source.strip():
             continue
         try:
+            source = shell.transform_cell(cell.source)
             if (3, 4) <= target_py <= runtime_py:
-                ast.parse(cell.source, mode="exec", feature_version=target_py)
+                ast.parse(source, mode="exec", feature_version=target_py)
             elif target_py <= runtime_py:
-                ast.parse(cell.source, mode="exec")
+                ast.parse(source, mode="exec")
             else:
                 # Target interpreter is newer than the current host AST parser:
                 # skip strict host-parser rejection if a newer local interpreter was discovered.

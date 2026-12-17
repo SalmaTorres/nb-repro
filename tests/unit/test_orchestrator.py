@@ -9,10 +9,10 @@ from typing import Any
 
 import pytest
 
+from nb_repro.domain.exception_classifier import classify_error_output
 from nb_repro.adapters.secondary.env_adapter import LocalEnvironmentAdapter
 from nb_repro.adapters.secondary import kernel_adapter
 from nb_repro.adapters.secondary.kernel_adapter import JupyterKernelAdapter
-from nb_repro.application.orchestrator import ReproducibilityOrchestrator
 from nb_repro.domain.models import (
     BatchReport,
     CellOutput,
@@ -24,6 +24,14 @@ from nb_repro.domain.models import (
     NotebookReadError,
     RuntimeConfig,
     SkipReason,
+    CellResult,
+    InconsistencyCategory,
+    ResolutionStatus,
+)
+
+from nb_repro.application.orchestrator import (
+    ReproducibilityOrchestrator,
+    _extract_cycle_inconsistencies,
 )
 
 
@@ -238,6 +246,98 @@ def _sample_valid_doc() -> NotebookDoc:
 
 class TestOrchestratorStateMachine:
     """Verify nominal flow, skip flow, controlled-exception restart, and cleanup."""
+
+    def test_extract_cycle_inconsistencies_classifies_secondary_failures(self) -> None:
+        first_failure = classify_error_output(
+            "ModuleNotFoundError",
+            "No module named 'MDAnalysis'",
+            cell_id="c1",
+            cell_index=1,
+        )
+
+        resolved = first_failure.to_inconsistency(
+            cycle_number=1,
+            resolution_status=ResolutionStatus.RESOLVED,
+            detail="Installed MDAnalysis successfully.",
+        )
+
+        cell_results = (
+            CellResult(
+                cell_id="c1",
+                index=1,
+                status=ExecutionStatus.FAILED,
+                matched=False,
+                executed_outputs=(
+                    CellOutput(
+                        output_type="error",
+                        ename="ModuleNotFoundError",
+                        evalue="No module named 'MDAnalysis'",
+                    ),
+                ),
+            ),
+            CellResult(
+                cell_id="c2",
+                index=2,
+                status=ExecutionStatus.FAILED,
+                matched=False,
+                executed_outputs=(
+                    CellOutput(
+                        output_type="error",
+                        ename="NameError",
+                        evalue="name 'u' is not defined",
+                    ),
+                ),
+            ),
+            CellResult(
+                cell_id="c3",
+                index=3,
+                status=ExecutionStatus.FAILED,
+                matched=False,
+                executed_outputs=(
+                    CellOutput(
+                        output_type="error",
+                        ename="FileNotFoundError",
+                        evalue="missing.csv",
+                    ),
+                ),
+            ),
+            CellResult(
+                cell_id="c4",
+                index=4,
+                status=ExecutionStatus.FAILED,
+                matched=False,
+                executed_outputs=(
+                    CellOutput(
+                        output_type="error",
+                        ename="ModuleNotFoundError",
+                        evalue="No module named 'matplotlib'",
+                    ),
+                ),
+            ),
+        )
+
+        findings = _extract_cycle_inconsistencies(
+            cell_results,
+            cycle_number=1,
+            classified_failure=first_failure,
+            classified_inconsistency=resolved,
+        )
+
+        assert len(findings) == 4
+
+        assert findings[0].category is InconsistencyCategory.DEPENDENCY
+        assert findings[0].resolution_status is ResolutionStatus.RESOLVED
+
+        assert findings[1].category is InconsistencyCategory.EXECUTION_STATE
+        assert findings[1].resolution_status is ResolutionStatus.DETECTED
+
+        assert findings[2].category is InconsistencyCategory.RESOURCE
+        assert findings[2].resolution_status is ResolutionStatus.DETECTED
+
+        assert findings[3].category is InconsistencyCategory.DEPENDENCY
+        assert findings[3].resolution_status is ResolutionStatus.DETECTED
+
+        assert [item.cell_index for item in findings] == [1, 2, 3, 4]
 
     def test_nominal_flow_matches_creates_copy_venv_and_cleans_up(self) -> None:
         doc = _sample_valid_doc()

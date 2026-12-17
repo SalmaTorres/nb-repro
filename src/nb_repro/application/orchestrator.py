@@ -17,7 +17,11 @@ from nb_repro.domain.dependency_manager import (
     is_module_provided_by_wheel,
     select_compatible_wheel,
 )
-from nb_repro.domain.exception_classifier import ClassifiedFailure, classify_first_failed_cell
+from nb_repro.domain.exception_classifier import (
+    ClassifiedFailure,
+    classify_error_output,
+    classify_first_failed_cell,
+)
 from nb_repro.domain.interpreter_selector import (
     ValidationResult,
     select_compatible_interpreter,
@@ -49,10 +53,8 @@ from nb_repro.domain.ports import (
     PackageRegistryPort,
 )
 
-
 def _utc_now_iso() -> str:
     return datetime.now(UTC).isoformat()
-
 
 def _extract_cycle_inconsistencies(
     cell_results: tuple[CellResult, ...],
@@ -63,6 +65,7 @@ def _extract_cycle_inconsistencies(
 ) -> tuple[Inconsistency, ...]:
     findings: list[Inconsistency] = []
     classified_replaced = False
+
     for res in cell_results:
         if res.status is ExecutionStatus.FAILED:
             if (
@@ -73,6 +76,35 @@ def _extract_cycle_inconsistencies(
             ):
                 findings.append(classified_inconsistency)
                 classified_replaced = True
+                continue
+
+            err_out = next(
+                (
+                    out
+                    for out in res.executed_outputs
+                    if out.output_type == "error"
+                ),
+                None,
+            )
+
+            if err_out is not None:
+                failure = classify_error_output(
+                    err_out.ename,
+                    err_out.evalue,
+                    cell_id=res.cell_id,
+                    cell_index=res.index,
+                )
+                findings.append(
+                    failure.to_inconsistency(
+                        cycle_number=cycle_number,
+                        resolution_status=ResolutionStatus.DETECTED,
+                        detail=res.error_message or failure.reason or failure.evalue,
+                        extra_evidence={
+                            "diff_summary": res.diff_summary,
+                            "execution_count": res.execution_count,
+                        },
+                    )
+                )
             else:
                 findings.append(
                     Inconsistency(
@@ -89,6 +121,7 @@ def _extract_cycle_inconsistencies(
                         detail=res.error_message or "Execution failed with cell error.",
                     )
                 )
+
         elif res.status is ExecutionStatus.MISMATCHED:
             findings.append(
                 Inconsistency(
@@ -105,6 +138,7 @@ def _extract_cycle_inconsistencies(
                     detail=res.diff_summary or "Executed outputs differ from original outputs.",
                 )
             )
+
     return tuple(findings)
 
 
