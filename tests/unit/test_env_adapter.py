@@ -3,7 +3,10 @@ from types import SimpleNamespace
 import pytest
 
 from nb_repro.adapters.secondary import env_adapter
-from nb_repro.adapters.secondary.env_adapter import LocalEnvironmentAdapter
+from nb_repro.adapters.secondary.env_adapter import (
+    IpykernelProbeStatus,
+    LocalEnvironmentAdapter,
+)
 from nb_repro.domain.models import KernelExecutionError
 
 
@@ -346,3 +349,152 @@ def test_install_wheel_package_classifies_process_timeout(monkeypatch):
     )
 
     assert result == (False, "pip install timed out after 180.0s")
+
+
+def test_has_ipykernel_distinguishes_available_unavailable_and_timeout(monkeypatch):
+    seen_timeouts = []
+
+    def fake_run_ok(command, **kwargs):
+        seen_timeouts.append(kwargs["timeout"])
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(env_adapter.subprocess, "run", fake_run_ok)
+    assert LocalEnvironmentAdapter._has_ipykernel("python") is IpykernelProbeStatus.AVAILABLE
+
+    def fake_run_missing(command, **kwargs):
+        seen_timeouts.append(kwargs["timeout"])
+        return SimpleNamespace(returncode=1, stdout="", stderr="No module named ipykernel")
+
+    monkeypatch.setattr(env_adapter.subprocess, "run", fake_run_missing)
+    assert LocalEnvironmentAdapter._has_ipykernel("python") is IpykernelProbeStatus.UNAVAILABLE
+
+    def fake_run_timeout(command, **kwargs):
+        seen_timeouts.append(kwargs["timeout"])
+        raise env_adapter.subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(env_adapter.subprocess, "run", fake_run_timeout)
+    status = LocalEnvironmentAdapter._has_ipykernel("python")
+    assert status is IpykernelProbeStatus.TIMEOUT
+    assert status is not False
+    assert seen_timeouts == [10, 10, 10]
+
+
+def test_create_venv_initial_ipykernel_check_timeout_avoids_redundant_install(
+    tmp_path, monkeypatch
+):
+    selected, venv_dir, _venv_python, calls = _prepare_venv_test(
+        tmp_path,
+        monkeypatch,
+        iter([IpykernelProbeStatus.TIMEOUT]),
+    )
+
+    with pytest.raises(KernelExecutionError) as exc_info:
+        LocalEnvironmentAdapter().create_isolated_venv(
+            str(venv_dir), str(selected), network_timeout=5.0
+        )
+
+    assert "ipykernel_verification_timeout" in str(exc_info.value)
+    assert "initial_check" in str(exc_info.value)
+    pip_calls = [command for command, _kwargs in calls if "install" in command]
+    assert pip_calls == []
+
+
+@pytest.mark.parametrize(
+    ("offline_rc", "offline_msg"),
+    [
+        (0, ""),
+        (1, "no cached wheel"),
+    ],
+)
+def test_create_venv_post_offline_ipykernel_timeout_avoids_online_install(
+    tmp_path, monkeypatch, offline_rc, offline_msg
+):
+    selected, venv_dir, _venv_python, calls = _prepare_venv_test(
+        tmp_path,
+        monkeypatch,
+        iter([IpykernelProbeStatus.UNAVAILABLE, IpykernelProbeStatus.TIMEOUT]),
+        pip_results=((offline_rc, offline_msg),),
+    )
+
+    with pytest.raises(KernelExecutionError) as exc_info:
+        LocalEnvironmentAdapter().create_isolated_venv(
+            str(venv_dir), str(selected), network_timeout=5.0
+        )
+
+    msg = str(exc_info.value)
+    assert "ipykernel_verification_timeout" in msg
+    assert "post_offline_install" in msg
+    assert "offline:" in msg
+    if offline_msg:
+        assert offline_msg in msg
+    else:
+        assert "exited with code 0" in msg
+    pip_calls = [command for command, _kwargs in calls if "install" in command]
+    assert len(pip_calls) == 1
+    assert "--no-index" in pip_calls[0]
+
+
+@pytest.mark.parametrize(
+    ("online_rc", "online_msg"),
+    [
+        (0, ""),
+        (1, "No matching distribution found for ipykernel"),
+    ],
+)
+def test_create_venv_post_online_ipykernel_timeout_reports_specific_diagnostic(
+    tmp_path, monkeypatch, online_rc, online_msg
+):
+    selected, venv_dir, _venv_python, calls = _prepare_venv_test(
+        tmp_path,
+        monkeypatch,
+        iter(
+            [
+                IpykernelProbeStatus.UNAVAILABLE,
+                IpykernelProbeStatus.UNAVAILABLE,
+                IpykernelProbeStatus.TIMEOUT,
+            ]
+        ),
+        pip_results=((1, "no cached wheel"), (online_rc, online_msg)),
+    )
+
+    with pytest.raises(KernelExecutionError) as exc_info:
+        LocalEnvironmentAdapter().create_isolated_venv(
+            str(venv_dir), str(selected), network_timeout=5.0
+        )
+
+    msg = str(exc_info.value)
+    assert "ipykernel_verification_timeout" in msg
+    assert "post_online_install" in msg
+    assert "offline: no cached wheel" in msg
+    assert "online:" in msg
+    assert "ipykernel_no_compatible_binary" not in msg
+    assert "ipykernel_installation_failed" not in msg
+    pip_calls = [command for command, _kwargs in calls if "install" in command]
+    assert len(pip_calls) == 2
+
+
+def test_create_venv_handles_explicit_available_and_unavailable_enum_states(
+    tmp_path, monkeypatch
+):
+    selected1, venv_dir1, venv_python1, calls1 = _prepare_venv_test(
+        tmp_path / "case_avail",
+        monkeypatch,
+        iter([IpykernelProbeStatus.AVAILABLE]),
+    )
+    res1 = LocalEnvironmentAdapter().create_isolated_venv(
+        str(venv_dir1), str(selected1), network_timeout=5.0
+    )
+    assert res1 == str(venv_python1)
+    assert [cmd for cmd, _kw in calls1 if "install" in cmd] == []
+
+    selected2, venv_dir2, venv_python2, calls2 = _prepare_venv_test(
+        tmp_path / "case_unavail_then_ok",
+        monkeypatch,
+        iter([IpykernelProbeStatus.UNAVAILABLE, IpykernelProbeStatus.AVAILABLE]),
+        pip_results=((0, ""),),
+    )
+    res2 = LocalEnvironmentAdapter().create_isolated_venv(
+        str(venv_dir2), str(selected2), network_timeout=5.0
+    )
+    assert res2 == str(venv_python2)
+    assert len([cmd for cmd, _kw in calls2 if "install" in cmd]) == 1

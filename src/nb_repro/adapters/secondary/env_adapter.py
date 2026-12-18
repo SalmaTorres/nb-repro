@@ -9,10 +9,50 @@ import shutil
 import subprocess
 import sys
 import venv
+from enum import StrEnum
 from pathlib import Path
+from typing import NoReturn
+
 from nb_repro.domain.models import KernelExecutionError
 
 _MIN_KERNEL_PYTHON = (3, 6)
+_IPYKERNEL_PROBE_TIMEOUT_SECONDS = 10
+
+
+class IpykernelProbeStatus(StrEnum):
+    """Tri-state result of probing whether ipykernel is importable in a venv."""
+
+    AVAILABLE = "available"
+    UNAVAILABLE = "unavailable"
+    TIMEOUT = "timeout"
+
+
+def _coerce_ipykernel_status(result: IpykernelProbeStatus | bool) -> IpykernelProbeStatus:
+    """Normalize explicit probe enum or legacy boolean test stubs into IpykernelProbeStatus."""
+    if isinstance(result, IpykernelProbeStatus):
+        return result
+    if isinstance(result, bool):
+        return (
+            IpykernelProbeStatus.AVAILABLE
+            if result
+            else IpykernelProbeStatus.UNAVAILABLE
+        )
+    raise TypeError(f"Unexpected _has_ipykernel result: {result!r}")
+
+
+def _raise_ipykernel_verification_timeout(
+    stage: str,
+    install_attempts: list[tuple[str, str]],
+) -> NoReturn:
+    """Raise KernelExecutionError when ipykernel verification times out."""
+    attempts_detail = " | ".join(
+        f"{attempt}: {message}" for attempt, message in install_attempts
+    )
+    suffix = f" Installation attempt details: {attempts_detail}" if attempts_detail else ""
+    raise KernelExecutionError(
+        f"ipykernel_verification_timeout: timed out after {_IPYKERNEL_PROBE_TIMEOUT_SECONDS}s "
+        f"while verifying ipykernel import during {stage}.{suffix}"
+    )
 
 
 def _normalize_dist_name(name: str) -> str:
@@ -271,8 +311,11 @@ class LocalEnvironmentAdapter:
         if not venv_python.is_file():
             raise KernelExecutionError(f"Isolated venv Python not found at {venv_python}")
 
-        if self._has_ipykernel(str(venv_python)):
+        initial_status = _coerce_ipykernel_status(self._has_ipykernel(str(venv_python)))
+        if initial_status is IpykernelProbeStatus.AVAILABLE:
             return str(venv_python)
+        if initial_status is IpykernelProbeStatus.TIMEOUT:
+            _raise_ipykernel_verification_timeout("initial_check", [])
 
         pip_env = _isolated_probe_env()
         pip_env["VIRTUAL_ENV"] = str(venv_path)
@@ -282,6 +325,7 @@ class LocalEnvironmentAdapter:
         # release and dependency set whose Requires-Python constraints fit it.
         # Binary-only mode preserves the existing no-source-build policy.
         install_errors: list[tuple[str, str]] = []
+        install_attempts: list[tuple[str, str]] = []
 
         # 1. Try offline cached binary wheels first.
         try:
@@ -302,17 +346,25 @@ class LocalEnvironmentAdapter:
                 timeout=max(10.0, network_timeout),
                 check=False,
             )
-            if offline_result.returncode != 0:
-                install_errors.append((
-                    "offline",
-                    (offline_result.stderr or offline_result.stdout or "offline pip install failed").strip(),
-                ))
+            if offline_result.returncode == 0:
+                install_attempts.append(("offline", "pip install exited with code 0"))
+            else:
+                msg = (offline_result.stderr or offline_result.stdout or "offline pip install failed").strip()
+                install_errors.append(("offline", msg))
+                install_attempts.append(("offline", msg))
         except subprocess.TimeoutExpired:
             install_errors.append(("offline", "offline pip install timed out"))
+            install_attempts.append(("offline", "offline pip install timed out"))
         except OSError as exc:
-            install_errors.append(("offline", f"could not start pip: {exc}"))
-        if self._has_ipykernel(str(venv_python)):
+            msg = f"could not start pip: {exc}"
+            install_errors.append(("offline", msg))
+            install_attempts.append(("offline", msg))
+
+        offline_status = _coerce_ipykernel_status(self._has_ipykernel(str(venv_python)))
+        if offline_status is IpykernelProbeStatus.AVAILABLE:
             return str(venv_python)
+        if offline_status is IpykernelProbeStatus.TIMEOUT:
+            _raise_ipykernel_verification_timeout("post_offline_install", install_attempts)
 
         # 2. Try online binary-only pip install bounded by network_timeout
         if network_timeout > 0:
@@ -338,19 +390,25 @@ class LocalEnvironmentAdapter:
                     timeout=max(60.0, network_timeout * 6.0),
                     check=False,
                 )
-                if online_result.returncode != 0:
-                    install_errors.append(
-                        (
-                            "online",
-                            (online_result.stderr or online_result.stdout or "online pip install failed").strip(),
-                        )
-                    )
+                if online_result.returncode == 0:
+                    install_attempts.append(("online", "pip install exited with code 0"))
+                else:
+                    msg = (online_result.stderr or online_result.stdout or "online pip install failed").strip()
+                    install_errors.append(("online", msg))
+                    install_attempts.append(("online", msg))
             except subprocess.TimeoutExpired:
                 install_errors.append(("online", "online pip install timed out"))
+                install_attempts.append(("online", "online pip install timed out"))
             except OSError as exc:
-                install_errors.append(("online", f"could not start pip: {exc}"))
-            if self._has_ipykernel(str(venv_python)):
+                msg = f"could not start pip: {exc}"
+                install_errors.append(("online", msg))
+                install_attempts.append(("online", msg))
+
+            online_status = _coerce_ipykernel_status(self._has_ipykernel(str(venv_python)))
+            if online_status is IpykernelProbeStatus.AVAILABLE:
                 return str(venv_python)
+            if online_status is IpykernelProbeStatus.TIMEOUT:
+                _raise_ipykernel_verification_timeout("post_online_install", install_attempts)
 
         error_code = _classify_ipykernel_install_failure(install_errors)
         details = " | ".join(f"{attempt}: {message}" for attempt, message in install_errors)
@@ -522,13 +580,21 @@ print(json.dumps(packages))
         return (True, "")
 
     @staticmethod
-    def _has_ipykernel(python_exe: str) -> bool:
-        proc = subprocess.run(
-            [python_exe, "-c", "import ipykernel"],
-            env=_isolated_probe_env(),
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
+    def _has_ipykernel(python_exe: str) -> IpykernelProbeStatus:
+        """Probe whether ipykernel can be imported, distinguishing timeout from absence."""
+        try:
+            proc = subprocess.run(
+                [python_exe, "-c", "import ipykernel"],
+                env=_isolated_probe_env(),
+                capture_output=True,
+                text=True,
+                timeout=_IPYKERNEL_PROBE_TIMEOUT_SECONDS,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return IpykernelProbeStatus.TIMEOUT
+        return (
+            IpykernelProbeStatus.AVAILABLE
+            if proc.returncode == 0
+            else IpykernelProbeStatus.UNAVAILABLE
         )
-        return proc.returncode == 0

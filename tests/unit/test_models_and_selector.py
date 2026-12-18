@@ -213,10 +213,21 @@ class TestDomainPurityAndModels:
             failed_cells=1,
             inconsistencies=(inc,),
             effective_config=cfg,
+            notebook_sha256="nb_deadbeef",
         )
         report_roundtrip = DocumentReport.from_dict(report.to_dict())
         assert report_roundtrip == report
+        assert report_roundtrip.notebook_sha256 == "nb_deadbeef"
         assert report_roundtrip.effective_config == cfg
+        assert '"notebook_sha256": "nb_deadbeef"' in report.to_json()
+
+        legacy_payload = report.to_dict()
+        legacy_payload.pop("notebook_sha256", None)
+        legacy_roundtrip = DocumentReport.from_dict(legacy_payload)
+        assert legacy_roundtrip.notebook_sha256 == ""
+
+        legacy_none_payload = dict(legacy_payload, notebook_sha256=None)
+        assert DocumentReport.from_dict(legacy_none_payload).notebook_sha256 == ""
 
         batch = BatchReport(
             target_path="repo",

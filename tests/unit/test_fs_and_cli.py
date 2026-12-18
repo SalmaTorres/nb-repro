@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -218,6 +219,109 @@ class TestFsAdapter:
         with pytest.raises(FileNotFoundError):
             adapter.read_notebook(str(tmp_path / "missing.ipynb"))
 
+    def test_read_invalid_utf8_notebook_raises_domain_error(self, tmp_path: Path) -> None:
+        adapter = FsAdapter()
+        bad_nb = tmp_path / "invalid_utf8.ipynb"
+        bad_nb.write_bytes(b"\xff\xfe\x00\x00{not utf8")
+
+        with pytest.raises(NotebookReadError):
+            adapter.read_notebook(str(bad_nb))
+
+    def test_read_notebook_propagates_read_os_errors(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter = FsAdapter()
+        nb_path = tmp_path / "locked.ipynb"
+        nb_path.write_text("{}", encoding="utf-8")
+
+        def fail_read_bytes(self: Path) -> bytes:
+            raise PermissionError("simulated permission denied")
+
+        monkeypatch.setattr(Path, "read_bytes", fail_read_bytes)
+
+        with pytest.raises(PermissionError, match="simulated permission denied"):
+            adapter.read_notebook(str(nb_path))
+
+    def test_read_notebook_hashes_exact_raw_bytes_without_normalization(
+        self, tmp_path: Path
+    ) -> None:
+        adapter = FsAdapter()
+        nb_path = tmp_path / "raw_crlf.ipynb"
+
+        nb_dict = {
+            "cells": [
+                {
+                    "cell_type": "code",
+                    "execution_count": 1,
+                    "id": "c-raw",
+                    "metadata": {},
+                    "outputs": [],
+                    "source": ["x = 42\n", "x"],
+                }
+            ],
+            "metadata": {
+                "language_info": {"name": "python", "version": "3.12.0"},
+            },
+            "nbformat": 4,
+            "nbformat_minor": 5,
+        }
+        raw_text = json.dumps(nb_dict, indent=4).replace("\n", "\r\n") + "\r\n"
+        raw_bytes = raw_text.encode("utf-8")
+        nb_path.write_bytes(raw_bytes)
+
+        doc = adapter.read_notebook(str(nb_path))
+
+        expected_sha = hashlib.sha256(raw_bytes).hexdigest()
+        reserialized_sha = hashlib.sha256(
+            json.dumps(nb_dict, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        assert expected_sha != reserialized_sha
+        assert doc.sha256 == expected_sha
+        assert len(doc.cells) == 1
+        assert doc.cells[0].id == "c-raw"
+        assert doc.cells[0].source == "x = 42\nx"
+
+    def test_read_notebook_reads_file_once_preventing_toctou_mismatch(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter = FsAdapter()
+        nb_path = tmp_path / "toctou.ipynb"
+
+        nb_v1 = nbformat.v4.new_notebook(
+            cells=[nbformat.v4.new_code_cell(source="v = 1", id="v1-cell")],
+            metadata={"language_info": {"name": "python", "version": "3.12.0"}},
+        )
+        nb_v2 = nbformat.v4.new_notebook(
+            cells=[nbformat.v4.new_code_cell(source="v = 2", id="v2-cell")],
+            metadata={"language_info": {"name": "python", "version": "3.12.0"}},
+        )
+        nbformat.write(nb_v1, nb_path)
+        v1_bytes = nb_path.read_bytes()
+        expected_v1_sha = hashlib.sha256(v1_bytes).hexdigest()
+
+        orig_read_bytes = Path.read_bytes
+        read_calls: list[Path] = []
+
+        def spy_read_bytes_and_mutate_disk(self: Path) -> bytes:
+            data = orig_read_bytes(self)
+            read_calls.append(self)
+            if self == nb_path:
+                nbformat.write(nb_v2, nb_path)
+            return data
+
+        def fail_if_nbformat_read_reopens(*_args: object, **_kwargs: object) -> object:
+            raise AssertionError("nbformat.read should not reopen the file")
+
+        monkeypatch.setattr(Path, "read_bytes", spy_read_bytes_and_mutate_disk)
+        monkeypatch.setattr("nb_repro.adapters.secondary.fs_adapter.nbformat.read", fail_if_nbformat_read_reopens)
+
+        doc = adapter.read_notebook(str(nb_path))
+
+        assert read_calls == [nb_path]
+        assert doc.sha256 == expected_v1_sha
+        assert doc.cells[0].id == "v1-cell"
+        assert doc.cells[0].source == "v = 1"
+
     def test_lossless_roundtrip_preserves_code_markdown_raw_metadata_outputs_and_counts(
         self, tmp_path: Path
     ) -> None:
@@ -318,12 +422,14 @@ class TestFsAdapter:
             match_rate=1.0,
             exact_match=True,
             cycles=(cycle,),
+            notebook_sha256="nb_file_sha256",
         )
         written_path = Path(adapter.write_report(report, str(out_dir), filename="res.json"))
         assert written_path.is_file()
         parsed = json.loads(written_path.read_text(encoding="utf-8"))
         assert parsed["final_status"] == "matched"
         assert parsed["exact_match"] is True
+        assert parsed["notebook_sha256"] == "nb_file_sha256"
         assert parsed["cycles"][0]["cell_results"][0]["executed_outputs"][0]["data"] == {
             "text/plain": "42"
         }

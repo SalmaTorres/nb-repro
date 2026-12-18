@@ -155,6 +155,7 @@ class TestEndToEndIncrement1:
 
         out_dir = tmp_path / "reports_ok"
         nb_path = valid_project / "repro.ipynb"
+        nb_sha = fs.compute_file_sha256(str(nb_path))
 
         runner = CliRunner()
         result = runner.invoke(
@@ -176,6 +177,8 @@ class TestEndToEndIncrement1:
         assert report["safety_confirmed"] is True
         assert report["initial_sha256"] == before_sha
         assert report["final_sha256"] == before_sha
+        assert report["notebook_sha256"] == nb_sha
+        assert report["notebook_sha256"] != before_sha
         assert report["final_status"] == "matched"
         assert report["exact_match"] is True
         assert report["match_rate"] == 1.0
@@ -209,6 +212,7 @@ class TestEndToEndIncrement1:
 
         out_dir = tmp_path / "reports_fail"
         nb_path = failing_project / "boom.ipynb"
+        nb_sha = fs.compute_file_sha256(str(nb_path))
 
         runner = CliRunner()
         result = runner.invoke(
@@ -241,6 +245,7 @@ class TestEndToEndIncrement1:
         assert report["failed_cells"] == 1
         assert report["initial_sha256"] == before_sha
         assert report["final_sha256"] == before_sha
+        assert report["notebook_sha256"] == nb_sha
 
         assert len(report["cycles"]) == 2
         assert report["cycles"][0]["status"] == "failed"
@@ -453,3 +458,33 @@ class TestEndToEndIncrement1:
         while time.monotonic() < deadline and psutil.pid_exists(child_pid):
             time.sleep(0.05)
         assert not psutil.pid_exists(child_pid)
+
+    def test_e2e_corrupt_readable_notebook_writes_file_sha256_in_report(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        project_dir = tmp_path / "corrupt_project"
+        project_dir.mkdir()
+        corrupt_nb = project_dir / "corrupt.ipynb"
+        corrupt_nb.write_text("{not valid json", encoding="utf-8")
+
+        fs = FsAdapter()
+        expected_nb_sha = fs.compute_file_sha256(str(corrupt_nb))
+        expected_dir_sha = fs.compute_directory_sha256(str(project_dir))
+        out_dir = tmp_path / "reports_corrupt"
+
+        runner = CliRunner()
+        result = runner.invoke(
+            cli.app,
+            [str(corrupt_nb), "--output-dir", str(out_dir), "--yes"],
+        )
+
+        assert result.exit_code == 1, result.output
+        report_file = out_dir / "report.json"
+        assert report_file.is_file()
+        report = json.loads(report_file.read_text(encoding="utf-8"))
+        assert report["final_status"] == "skipped"
+        assert report["skip_reason"] == "corrupt_notebook"
+        assert report["initial_sha256"] == expected_dir_sha
+        assert report["final_sha256"] == expected_dir_sha
+        assert report["notebook_sha256"] == expected_nb_sha

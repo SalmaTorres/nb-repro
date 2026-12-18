@@ -612,6 +612,11 @@ class ReproducibilityOrchestrator:
         try:
             doc = self._fs_port.read_notebook(notebook_path)
         except NotebookReadError as exc:
+            notebook_sha256 = ""
+            try:
+                notebook_sha256 = self._fs_port.compute_file_sha256(notebook_path)
+            except OSError:
+                notebook_sha256 = ""
             report = DocumentReport(
                 document_path=notebook_path,
                 safety_confirmed=safety_confirmed,
@@ -619,6 +624,7 @@ class ReproducibilityOrchestrator:
                 final_sha256=initial_sha256,
                 final_status=ExecutionStatus.SKIPPED,
                 skip_reason=SkipReason.CORRUPT_NOTEBOOK,
+                notebook_sha256=notebook_sha256,
                 notes=(str(exc),),
                 started_at=doc_started_at,
                 finished_at=_utc_now_iso(),
@@ -638,6 +644,7 @@ class ReproducibilityOrchestrator:
                 final_sha256=final_sha256,
                 final_status=ExecutionStatus.SKIPPED,
                 skip_reason=validation.skip_reason,
+                notebook_sha256=doc.sha256,
                 total_cells=len(doc.cells),
                 matched_cells=0,
                 mismatched_cells=0,
@@ -661,6 +668,7 @@ class ReproducibilityOrchestrator:
                 initial_sha256=initial_sha256,
                 final_sha256=final_sha256,
                 final_status=ExecutionStatus.ABORTED,
+                notebook_sha256=doc.sha256,
                 total_cells=len(doc.cells),
                 notes=("Execution aborted: explicit safety confirmation is required.",),
                 started_at=doc_started_at,
@@ -681,6 +689,7 @@ class ReproducibilityOrchestrator:
                 final_sha256=final_sha256,
                 final_status=ExecutionStatus.SKIPPED,
                 skip_reason=SkipReason.WORKDIR_LIMIT_EXCEEDED,
+                notebook_sha256=doc.sha256,
                 total_cells=len(doc.cells),
                 notes=(str(exc),),
                 started_at=doc_started_at,
@@ -1124,6 +1133,7 @@ class ReproducibilityOrchestrator:
                 initial_sha256=initial_sha256,
                 final_sha256=final_sha256,
                 final_status=last_status,
+                notebook_sha256=doc.sha256,
                 total_cells=len(doc.cells),
                 failed_cells=len(doc.cells),
                 match_rate=0.0,
@@ -1168,6 +1178,7 @@ class ReproducibilityOrchestrator:
             initial_sha256=initial_sha256,
             final_sha256=final_sha256,
             final_status=final_status,
+            notebook_sha256=doc.sha256,
             total_cells=last_comparison.total_cells,
             matched_cells=last_comparison.matched_cells,
             mismatched_cells=last_comparison.mismatched_cells,

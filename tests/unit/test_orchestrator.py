@@ -10,8 +10,8 @@ from typing import Any
 import pytest
 
 from nb_repro.domain.exception_classifier import classify_error_output
-from nb_repro.adapters.secondary.env_adapter import LocalEnvironmentAdapter
 from nb_repro.adapters.secondary import kernel_adapter
+from nb_repro.adapters.secondary.env_adapter import LocalEnvironmentAdapter
 from nb_repro.adapters.secondary.kernel_adapter import JupyterKernelAdapter
 from nb_repro.domain.models import (
     BatchReport,
@@ -27,6 +27,7 @@ from nb_repro.domain.models import (
     CellResult,
     InconsistencyCategory,
     ResolutionStatus,
+    WorkdirLimitError,
 )
 
 from nb_repro.application.orchestrator import (
@@ -358,6 +359,7 @@ class TestOrchestratorStateMachine:
         assert report.match_rate == 1.0
         assert report.initial_sha256 == "initial_sha"
         assert report.final_sha256 == "initial_sha"
+        assert report.notebook_sha256 == doc.sha256
         assert len(report.cycles) == 1
         assert len(fs.created_copies) == 1
         assert len(env.created_venvs) == 1
@@ -374,6 +376,7 @@ class TestOrchestratorStateMachine:
             path="/repo/r_nb.ipynb",
             cells=(CodeCell(id="c1", index=0, source="x <- 1"),),
             metadata={"language_info": {"name": "R", "version": "4.3.1"}},
+            sha256="r_nb_sha",
         )
         fs = FakeFileSystemPort(doc)
         env = FakeEnvironmentPort(fs_port=fs)
@@ -389,6 +392,7 @@ class TestOrchestratorStateMachine:
 
         assert report.final_status is ExecutionStatus.SKIPPED
         assert report.skip_reason is SkipReason.NON_PYTHON_LANGUAGE
+        assert report.notebook_sha256 == "r_nb_sha"
         assert fs.created_copies == []
         assert env.created_venvs == []
         assert kernel.start_calls == []
@@ -408,8 +412,116 @@ class TestOrchestratorStateMachine:
         )
 
         assert report.final_status is ExecutionStatus.ABORTED
+        assert report.notebook_sha256 == doc.sha256
         assert fs.created_copies == []
         assert kernel.start_calls == []
+
+    def test_skips_workdir_limit_exceeded_preserving_notebook_sha256(self) -> None:
+        doc = _sample_valid_doc()
+        fs = FakeFileSystemPort(doc)
+
+        def fail_workdir_limit(_directory: str, _max_workdir_bytes: int) -> int:
+            raise WorkdirLimitError("Working directory too large")
+
+        fs.validate_workdir_size = fail_workdir_limit  # type: ignore[method-assign]
+        env = FakeEnvironmentPort(fs_port=fs)
+        kernel = FakeKernelPort()
+        orchestrator = ReproducibilityOrchestrator(fs_port=fs, env_port=env, kernel_port=kernel)
+
+        report = orchestrator.verify_notebook(
+            notebook_path="/repo/demo.ipynb",
+            config=RuntimeConfig(),
+            safety_confirmed=True,
+            output_dir="/out",
+        )
+
+        assert report.final_status is ExecutionStatus.SKIPPED
+        assert report.skip_reason is SkipReason.WORKDIR_LIMIT_EXCEEDED
+        assert report.notebook_sha256 == doc.sha256
+        assert len(fs.written_reports) == 1
+
+    def test_corrupt_notebook_records_file_sha256_when_readable(self) -> None:
+        doc = _sample_valid_doc()
+        fs = FakeFileSystemPort(
+            doc,
+            docs_by_path={"/repo/corrupt.ipynb": NotebookReadError("bad json")},
+        )
+        fs.compute_file_sha256 = lambda _path: "corrupt_file_sha"  # type: ignore[method-assign]
+        env = FakeEnvironmentPort(fs_port=fs)
+        kernel = FakeKernelPort()
+        orchestrator = ReproducibilityOrchestrator(fs_port=fs, env_port=env, kernel_port=kernel)
+
+        report = orchestrator.verify_notebook(
+            notebook_path="/repo/corrupt.ipynb",
+            config=RuntimeConfig(),
+            safety_confirmed=True,
+            output_dir="/out",
+        )
+
+        assert report.final_status is ExecutionStatus.SKIPPED
+        assert report.skip_reason is SkipReason.CORRUPT_NOTEBOOK
+        assert report.notebook_sha256 == "corrupt_file_sha"
+        assert len(fs.written_reports) == 1
+
+    def test_corrupt_notebook_leaves_empty_sha256_when_file_unreadable_or_missing(self) -> None:
+        doc = _sample_valid_doc()
+        for os_err in (FileNotFoundError("missing"), PermissionError("denied")):
+            fs = FakeFileSystemPort(
+                doc,
+                docs_by_path={"/repo/corrupt.ipynb": NotebookReadError("bad json")},
+            )
+
+            def fail_file_hash(_path: str, err: OSError = os_err) -> str:
+                raise err
+
+            fs.compute_file_sha256 = fail_file_hash  # type: ignore[method-assign]
+            env = FakeEnvironmentPort(fs_port=fs)
+            kernel = FakeKernelPort()
+            orchestrator = ReproducibilityOrchestrator(
+                fs_port=fs,
+                env_port=env,
+                kernel_port=kernel,
+            )
+
+            report = orchestrator.verify_notebook(
+                notebook_path="/repo/corrupt.ipynb",
+                config=RuntimeConfig(),
+                safety_confirmed=True,
+                output_dir="/out",
+            )
+
+            assert report.final_status is ExecutionStatus.SKIPPED
+            assert report.skip_reason is SkipReason.CORRUPT_NOTEBOOK
+            assert report.notebook_sha256 == ""
+            assert len(fs.written_reports) == 1
+
+    def test_batch_unhandled_read_error_keeps_empty_notebook_sha256(self) -> None:
+        valid_doc = _sample_valid_doc()
+        fs = FakeFileSystemPort(
+            valid_doc,
+            docs_by_path={
+                "/repo/01_missing.ipynb": FileNotFoundError("gone"),
+                "/repo/02_valid.ipynb": valid_doc,
+            },
+        )
+        env = FakeEnvironmentPort(fs_port=fs)
+        kernel = FakeKernelPort()
+        orchestrator = ReproducibilityOrchestrator(fs_port=fs, env_port=env, kernel_port=kernel)
+
+        batch = orchestrator.verify_target(
+            target_path="/repo",
+            config=RuntimeConfig(),
+            safety_confirmed=True,
+            output_dir="/out",
+        )
+
+        assert batch.total_documents == 2
+        assert batch.failed_documents == 1
+        assert batch.matched_documents == 1
+        assert batch.document_reports[0].final_status is ExecutionStatus.FAILED
+        assert batch.document_reports[0].notebook_sha256 == ""
+        assert batch.document_reports[1].final_status is ExecutionStatus.MATCHED
+        assert batch.document_reports[1].notebook_sha256 == valid_doc.sha256
 
     def test_minimal_restart_cycle_on_controlled_exception(self) -> None:
         doc = _sample_valid_doc()
@@ -611,6 +723,7 @@ class TestOrchestratorStateMachine:
         )
 
         assert report.final_status is ExecutionStatus.FAILED
+        assert report.notebook_sha256 == doc.sha256
         assert report.failed_cells == len(doc.cells)
         assert report.cycles == ()
         assert len(report.inconsistencies) == 1

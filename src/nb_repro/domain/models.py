@@ -525,6 +525,7 @@ class DocumentReport:
     inconsistencies: tuple[Inconsistency, ...] = ()
     effective_config: RuntimeConfig | None = None
     installed_dependencies: tuple[str, ...] = ()
+    notebook_sha256: str = ""
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.match_rate <= 1.0:
@@ -569,6 +570,7 @@ class DocumentReport:
             ),
             effective_config=RuntimeConfig.from_dict(raw_cfg) if raw_cfg is not None else None,
             installed_dependencies=tuple(str(d) for d in raw.get("installed_dependencies", ())),
+            notebook_sha256=str(raw.get("notebook_sha256") or ""),
         )
 
 

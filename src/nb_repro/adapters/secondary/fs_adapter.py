@@ -307,14 +307,15 @@ class FsAdapter:
         return str(dst)
 
     def read_notebook(self, path: str) -> NotebookDoc:
-        """Read an .ipynb file via nbformat and convert it into domain NotebookDoc losslessly."""
+        """Read an .ipynb file once, hash raw bytes, and convert to NotebookDoc losslessly."""
         file_path = Path(path)
         if not file_path.is_file():
             raise FileNotFoundError(f"Notebook file not found: {path}")
 
-        sha256 = self.compute_file_sha256(path)
+        raw_bytes = file_path.read_bytes()
+        sha256 = hashlib.sha256(raw_bytes).hexdigest()
         try:
-            nb = nbformat.read(file_path, as_version=nbformat.NO_CONVERT)
+            nb = nbformat.reads(raw_bytes.decode("utf-8"), as_version=nbformat.NO_CONVERT)
             if not isinstance(nb, Mapping) or "cells" not in nb or "nbformat" not in nb:
                 raise NotebookReadError(f"Invalid notebook structure in {path}")
             nbformat.validate(nb)
