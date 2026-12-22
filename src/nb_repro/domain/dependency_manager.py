@@ -269,8 +269,15 @@ def select_compatible_wheel(
     package_name: str,
     target_python_version: tuple[int, int, int],
     supported_tags: Sequence[str],
+    version_specifier: str | None = None,
 ) -> WheelSelectionResult:
-    """Deterministically select the highest compatible non-yanked binary wheel."""
+    """Select the highest compatible non-yanked wheel, optionally constrained by PEP 440."""
+    version_constraint: SpecifierSet | None = None
+    if version_specifier:
+        try:
+            version_constraint = SpecifierSet(version_specifier)
+        except InvalidSpecifier:
+            return WheelSelectionResult(selected=None, reason="invalid_version_constraint")
     releases = metadata.get("releases")
     if not isinstance(releases, Mapping):
         return WheelSelectionResult(selected=None, reason="invalid_metadata")
@@ -304,6 +311,7 @@ def select_compatible_wheel(
     invalid_metadata = False
     compatible: list[tuple[Version, int, str, WheelCandidate]] = []
     compatible_ver_strs: set[str] = set()
+    constraint_matched_releases = 0
 
     for ver_str, files in releases.items():
         evaluated_releases += 1
@@ -312,6 +320,11 @@ def select_compatible_wheel(
         except InvalidVersion:
             invalid_metadata = True
             continue
+        if version_constraint is not None and not version_constraint.contains(
+            parsed_ver, prereleases=True
+        ):
+            continue
+        constraint_matched_releases += 1
         if parsed_ver.is_prerelease or parsed_ver.is_devrelease:
             continue
 
@@ -419,7 +432,9 @@ def select_compatible_wheel(
             compatible_ver_strs.add(str(parsed_ver))
 
     if not compatible:
-        if invalid_metadata:
+        if version_constraint is not None and constraint_matched_releases == 0:
+            reason = "no_version_satisfies_constraint"
+        elif invalid_metadata:
             reason = "invalid_or_insufficient_metadata"
         elif valid_wheels and not python_compatible_wheels and python_incompatible_wheels:
             reason = "incompatible_python_version"

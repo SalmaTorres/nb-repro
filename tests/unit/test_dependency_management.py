@@ -4,11 +4,21 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from io import BytesIO
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from nb_repro.adapters.secondary.ipython_cell_transformer import IPythonCellTransformer
+from nb_repro.adapters.secondary.manifest_text_reader import UTF8ManifestTextReader
 from nb_repro.application.orchestrator import ReproducibilityOrchestrator
+from nb_repro.application.dependency_resolution import DependencyResolutionService
+from nb_repro.application.manifest_constraint_resolver import (
+    ExplicitProjectRootStatus,
+    ManifestConstraintResolver,
+)
+
+TEST_NOTEBOOK_PATH = str(Path(__file__).resolve().parents[2] / "nb.ipynb")
 from nb_repro.adapters.secondary import pypi_adapter
 from nb_repro.adapters.secondary.pypi_adapter import PyPIRegistryAdapter
 from nb_repro.domain.dependency_manager import (
@@ -34,6 +44,7 @@ from nb_repro.domain.models import (
     ResolutionStatus,
     RuntimeConfig,
 )
+from nb_repro.domain.manifest_parser import ConstraintStatus
 
 
 class TestExceptionClassifier:
@@ -310,6 +321,88 @@ class TestDependencyMappingAndWheelSelection:
         assert no_match.selected is None
         assert no_match.reason == "no_compatible_wheel"
 
+    def test_select_compatible_wheel_applies_optional_version_constraint(self) -> None:
+        metadata = {
+            "info": {"name": "pkg"},
+            "releases": {
+                "1.0.0": [_make_test_wheel_file("1.0.0")],
+                "1.5.0": [_make_test_wheel_file("1.5.0")],
+                "2.0.0": [_make_test_wheel_file("2.0.0")],
+            },
+        }
+        selected = select_compatible_wheel(
+            metadata,
+            package_name="pkg",
+            target_python_version=(3, 12, 0),
+            supported_tags=("py3-none-any",),
+            version_specifier=">=1.2,<2",
+        )
+        assert selected.selected is not None
+        assert selected.selected.version == "1.5.0"
+
+        unavailable = select_compatible_wheel(
+            metadata,
+            package_name="pkg",
+            target_python_version=(3, 12, 0),
+            supported_tags=("py3-none-any",),
+            version_specifier=">2.0,<3",
+        )
+        assert unavailable.selected is None
+        assert unavailable.reason == "no_version_satisfies_constraint"
+
+        unrestricted = select_compatible_wheel(
+            metadata,
+            package_name="pkg",
+            target_python_version=(3, 12, 0),
+            supported_tags=("py3-none-any",),
+        )
+        assert unrestricted.selected is not None
+        assert unrestricted.selected.version == "2.0.0"
+
+    def test_version_constraint_does_not_override_python_tags_yanked_or_hash_checks(self) -> None:
+        base = _make_test_wheel_file("1.5.0", requires_python=">=3.13")
+        result = select_compatible_wheel(
+            {"releases": {"1.5.0": [base]}},
+            package_name="pkg",
+            target_python_version=(3, 12, 0),
+            supported_tags=("py3-none-any",),
+            version_specifier="==1.5.0",
+        )
+        assert result.selected is None
+        assert result.reason == "incompatible_python_version"
+
+        wrong_tags = dict(base, filename="pkg-1.5.0-cp311-cp311-win_amd64.whl", requires_python=">=3.8")
+        result = select_compatible_wheel(
+            {"releases": {"1.5.0": [wrong_tags]}},
+            package_name="pkg",
+            target_python_version=(3, 12, 0),
+            supported_tags=("py3-none-any",),
+            version_specifier="==1.5.0",
+        )
+        assert result.selected is None
+        assert result.reason == "no_compatible_wheel"
+
+        yanked = dict(base, requires_python=">=3.8", yanked=True)
+        result = select_compatible_wheel(
+            {"releases": {"1.5.0": [yanked]}},
+            package_name="pkg",
+            target_python_version=(3, 12, 0),
+            supported_tags=("py3-none-any",),
+            version_specifier="==1.5.0",
+        )
+        assert result.selected is None
+
+        bad_hash = dict(base, requires_python=">=3.8", digests={"sha256": "bad"})
+        result = select_compatible_wheel(
+            {"releases": {"1.5.0": [bad_hash]}},
+            package_name="pkg",
+            target_python_version=(3, 12, 0),
+            supported_tags=("py3-none-any",),
+            version_specifier="==1.5.0",
+        )
+        assert result.selected is None
+        assert result.reason == "invalid_or_insufficient_metadata"
+
     def test_old_release_uses_its_file_metadata_not_latest_requires_python(self) -> None:
         metadata = {
             "info": {"name": "pkg", "version": "2.0.0", "requires_python": ">=3.9"},
@@ -544,17 +637,19 @@ class TestDependencyMappingAndWheelSelection:
         assert result.reason == reason
 
 
-def test_orchestrator_does_not_fall_back_to_host_query_results() -> None:
+def test_dependency_service_does_not_fall_back_to_host_query_results() -> None:
     class HostOnlyEnvironment:
         def get_host_python_version(self) -> tuple[int, int, int]:
             return (3, 12, 1)
 
-    orchestrator = ReproducibilityOrchestrator(None, HostOnlyEnvironment(), None)  # type: ignore[arg-type]
+    service = DependencyResolutionService(  # type: ignore[arg-type]
+        None, HostOnlyEnvironment(), None, None
+    )
 
-    assert orchestrator._get_python_version("target-python") is None
-    assert orchestrator._get_wheel_tags("target-python") is None
-    assert orchestrator._get_installed_packages("target-python") is None
-    assert orchestrator._get_stdlib_modules("target-python") is None
+    assert service._get_python_version("target-python") is None
+    assert service._get_wheel_tags("target-python") is None
+    assert service._get_installed_packages("target-python") is None
+    assert service._get_stdlib_modules("target-python") is None
 
 
 def test_successful_pypi_response_without_releases_is_invalid_metadata(
@@ -631,10 +726,28 @@ class _MockEnv:
         installed: dict[str, str] | None = None,
         install_ok: bool = True,
         install_err: str = "",
+        marker_environment: dict[str, str] | None = None,
+        marker_query_available: bool = True,
     ) -> None:
         self.installed = dict(installed or {})
         self.install_ok = install_ok
         self.install_err = install_err
+        self.marker_environment = marker_environment or {
+            "implementation_name": "cpython",
+            "implementation_version": "3.12.0",
+            "os_name": "nt",
+            "platform_machine": "AMD64",
+            "platform_python_implementation": "CPython",
+            "platform_release": "test",
+            "platform_system": "Windows",
+            "platform_version": "test",
+            "python_full_version": "3.12.0",
+            "platform_version": "test",
+            "python_version": "3.12",
+            "sys_platform": "win32",
+            "extra": "",
+        }
+        self.marker_query_available = marker_query_available
         self.install_calls: list[str] = []
 
     def get_host_python_version(self) -> tuple[int, int, int]:
@@ -661,6 +774,9 @@ class _MockEnv:
     def get_wheel_tags(self, python_executable: str) -> tuple[str, ...]:
         return ("cp312-cp312-win_amd64", "py3-none-any")
 
+    def get_marker_environment(self, python_executable: str) -> dict[str, str] | None:
+        return dict(self.marker_environment) if self.marker_query_available else None
+
     def get_installed_packages(self, python_executable: str) -> dict[str, str]:
         return dict(self.installed)
 
@@ -682,6 +798,7 @@ class _MockRegistry:
         self.wheel_modules = wheel_modules
         self.lookup_error = lookup_error
         self.queried_packages: list[str] = []
+        self.download_calls: list[str] = []
 
     def get_package_metadata(self, package_name: str, network_timeout: float = 15.0) -> Mapping[str, Any]:
         self.queried_packages.append(package_name)
@@ -690,6 +807,7 @@ class _MockRegistry:
         return self.metadata_by_pkg.get(package_name, {})
 
     def download_wheel(self, url: str, dest_path: str, expected_sha256: str, network_timeout: float = 15.0) -> str:
+        self.download_calls.append(url)
         return dest_path
 
     def inspect_wheel_modules(self, wheel_path: str) -> frozenset[str]:
@@ -769,7 +887,7 @@ def _yaml_metadata() -> dict[str, Any]:
 
 def _sample_doc(source: str = "import yaml\nprint('ok')") -> NotebookDoc:
     return NotebookDoc(
-        path="/repo/nb.ipynb",
+        path=TEST_NOTEBOOK_PATH,
         cells=(
             CodeCell(
                 id="c1",
@@ -780,6 +898,665 @@ def _sample_doc(source: str = "import yaml\nprint('ok')") -> NotebookDoc:
         ),
         metadata={"language_info": {"name": "python", "version": "3.12.0"}},
     )
+
+
+def _run_manifest_dependency_attempt(
+    project: Path,
+    *,
+    env: _MockEnv | None = None,
+    metadata: Mapping[str, Any] | None = None,
+    notebook_path: Path | None = None,
+    project_root: Path | None = None,
+) -> tuple[tuple[bool, Any, str | None], _MockEnv, _MockRegistry]:
+    environment = env or _MockEnv()
+    registry = _MockRegistry(
+        metadata_by_pkg={"PyYAML": metadata or _yaml_metadata()},
+        wheel_modules=frozenset({"yaml"}),
+    )
+    orchestrator = ReproducibilityOrchestrator(
+        _MockFS(_sample_doc()), environment, _ScriptedKernel({}), registry_port=registry, cell_transformer=IPythonCellTransformer(), manifest_text_reader=UTF8ManifestTextReader()
+    )
+    failure = classify_error_output("ModuleNotFoundError", "No module named 'yaml'")
+    temp_dirs: list[str] = []
+    try:
+        outcome = orchestrator._attempt_dependency_treatment(
+            failure,
+            cycle_number=1,
+            workdir=str(project),
+            notebook_path=str(notebook_path or project / "notebook.ipynb"),
+            venv_python="target-python",
+            config=RuntimeConfig(),
+            attempted_modules=set(),
+            temp_dirs=temp_dirs,
+            project_root=str(project_root) if project_root is not None else None,
+        )
+        return outcome, environment, registry
+    finally:
+        import shutil
+
+        for temp_dir in temp_dirs:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+class TestDependencyResolutionService:
+    def test_registry_checks_download_digest_and_reads_wheel_metadata(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import hashlib
+        import zipfile
+
+        wheel = tmp_path / "sample-1.0-py3-none-any.whl"
+        with zipfile.ZipFile(wheel, "w") as archive:
+            archive.writestr("sample-1.0.dist-info/top_level.txt", "from_top\n")
+            archive.writestr("sample-1.0.dist-info/RECORD", "from_record/__init__.py,,\n")
+        content = wheel.read_bytes()
+        digest = hashlib.sha256(content).hexdigest()
+        monkeypatch.setattr(
+            "nb_repro.adapters.secondary.pypi_adapter.urllib.request.urlopen",
+            lambda *_args, **_kwargs: BytesIO(content),
+        )
+        registry = PyPIRegistryAdapter()
+        destination = tmp_path / "download.whl"
+        assert registry.download_wheel("https://example.test/wheel", str(destination), digest) == str(destination)
+        assert registry.inspect_wheel_modules(str(destination)) == frozenset({"from_top", "from_record"})
+        with pytest.raises(RegistryLookupError, match="SHA-256 mismatch"):
+            registry.download_wheel("https://example.test/wheel", str(tmp_path / "bad.whl"), "0" * 64)
+        assert not (tmp_path / "bad.whl").exists()
+
+    @pytest.mark.parametrize("query", ["get_stdlib_modules", "get_installed_packages", "get_python_version", "get_wheel_tags"])
+    def test_unavailable_target_queries_do_not_install(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, query: str
+    ) -> None:
+        (tmp_path / ".git").mkdir()
+        env = _MockEnv()
+        monkeypatch.setattr(env, query, lambda _python: None)
+        registry = _MockRegistry({"PyYAML": _yaml_metadata()})
+        service = DependencyResolutionService(
+            _MockFS(_sample_doc()), env, registry, ManifestConstraintResolver(env, UTF8ManifestTextReader())
+        )
+        result = service.resolve_and_install(
+            top_module="yaml", missing_module="yaml", optional_package_hint=None,
+            workdir=str(tmp_path), notebook_path=str(tmp_path / "nb.ipynb"),
+            venv_python="target-python", network_timeout=1, temp_dirs=[],
+        )
+        assert not result.installed
+        assert result.decision in {
+            "target_stdlib_query_unavailable",
+            "target_installed_packages_query_unavailable",
+            "target_compatibility_query_unavailable",
+        }
+        assert registry.download_calls == []
+        assert env.install_calls == []
+
+    def test_wheel_mismatch_stops_installation(self, tmp_path: Path) -> None:
+        (tmp_path / ".git").mkdir()
+        env = _MockEnv()
+        registry = _MockRegistry({"PyYAML": _yaml_metadata()}, wheel_modules=frozenset({"other"}))
+        service = DependencyResolutionService(
+            _MockFS(_sample_doc()), env, registry, ManifestConstraintResolver(env, UTF8ManifestTextReader())
+        )
+        temp_dirs: list[str] = []
+        try:
+            result = service.resolve_and_install(
+                top_module="yaml", missing_module="yaml", optional_package_hint=None,
+                workdir=str(tmp_path), notebook_path=str(tmp_path / "nb.ipynb"),
+                venv_python="target-python", network_timeout=1, temp_dirs=temp_dirs,
+            )
+            assert result.decision == "wheel_record_module_mismatch"
+            assert result.evidence["provided_modules"] == ["other"]
+            assert registry.download_calls
+            assert env.install_calls == []
+            assert len(temp_dirs) == 1
+        finally:
+            import shutil
+
+            for directory in temp_dirs:
+                shutil.rmtree(directory, ignore_errors=True)
+
+    def test_rejects_noninstallable_origins_without_registry_calls(self, tmp_path: Path) -> None:
+        env = _MockEnv()
+        registry = _MockRegistry()
+        fs = _MockFS(_sample_doc(), local_modules={"localmod"})
+        service = DependencyResolutionService(fs, env, registry, ManifestConstraintResolver(env, UTF8ManifestTextReader()))
+        for module, status, decision in (
+            ("json", ResolutionStatus.SKIPPED, "standard_library_module"),
+            ("localmod", ResolutionStatus.UNRESOLVED, "local_module_not_installable"),
+            ("google", ResolutionStatus.AMBIGUOUS, "ambiguous_import_mapping"),
+            ("bad-name", ResolutionStatus.UNRESOLVED, "invalid_module_identifier"),
+        ):
+            result = service.resolve_and_install(
+                top_module=module, missing_module=module, optional_package_hint=None,
+                workdir=str(tmp_path), notebook_path=str(tmp_path / "nb.ipynb"),
+                venv_python="target-python", network_timeout=1, temp_dirs=[],
+            )
+            assert result.resolution_status is status
+            assert result.decision == decision
+            assert result.evidence["decision"] == decision
+            assert not result.installed
+        assert registry.queried_packages == []
+        assert registry.download_calls == []
+        assert env.install_calls == []
+
+    @pytest.mark.parametrize("status", list(ConstraintStatus))
+    def test_manifest_status_controls_registry_access(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: ConstraintStatus
+    ) -> None:
+        (tmp_path / ".git").mkdir()
+        env = _MockEnv()
+        registry = _MockRegistry({"PyYAML": _yaml_metadata()})
+        resolver = ManifestConstraintResolver(env, UTF8ManifestTextReader())
+        monkeypatch.setattr(
+            resolver, "resolve_declared_constraints",
+            lambda *_args: (status, None, {"constraint_status": status.value}),
+        )
+        service = DependencyResolutionService(_MockFS(_sample_doc()), env, registry, resolver)
+        temp_dirs: list[str] = []
+        result = service.resolve_and_install(
+            top_module="yaml", missing_module="yaml", optional_package_hint=None,
+            workdir=str(tmp_path), notebook_path=str(tmp_path / "nb.ipynb"),
+            venv_python="target-python", network_timeout=1, temp_dirs=temp_dirs,
+        )
+        try:
+            if status is ConstraintStatus.COMPATIBLE:
+                assert result.installed
+                assert result.installed_spec == "PyYAML==6.0.2"
+                assert result.decision == "installed_verified_wheel"
+                assert registry.queried_packages == ["PyYAML"]
+                assert len(temp_dirs) == 1
+            else:
+                assert not result.installed
+                assert result.decision == f"manifest_constraints_{status.value}"
+                assert result.evidence["constraint_status"] == status.value
+                assert registry.queried_packages == []
+                assert registry.download_calls == []
+                assert env.install_calls == []
+                assert temp_dirs == []
+        finally:
+            import shutil
+
+            for directory in temp_dirs:
+                shutil.rmtree(directory, ignore_errors=True)
+
+    def test_installed_package_is_not_queried_or_reinstalled(self, tmp_path: Path) -> None:
+        env = _MockEnv(installed={"pyyaml": "6.0.2"})
+        registry = _MockRegistry()
+        service = DependencyResolutionService(
+            _MockFS(_sample_doc()), env, registry, ManifestConstraintResolver(env, UTF8ManifestTextReader())
+        )
+        result = service.resolve_and_install(
+            top_module="yaml", missing_module="yaml", optional_package_hint=None,
+            workdir=str(tmp_path), notebook_path=str(tmp_path / "nb.ipynb"),
+            venv_python="target-python", network_timeout=1, temp_dirs=[],
+        )
+        assert result.decision == "already_installed_import_failed"
+        assert result.evidence["installed_version"] == "6.0.2"
+        assert registry.queried_packages == []
+        assert env.install_calls == []
+
+    @pytest.mark.parametrize("failure_stage", ["download", "inspect", "install"])
+    def test_temporary_directory_is_registered_on_later_failure(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure_stage: str
+    ) -> None:
+        env = _MockEnv(install_ok=failure_stage != "install", install_err="failed")
+        registry = _MockRegistry({"PyYAML": _yaml_metadata()})
+        if failure_stage in {"download", "inspect"}:
+            def fail(*_args: object, **_kwargs: object) -> Any:
+                raise RegistryLookupError("failed")
+
+            monkeypatch.setattr(
+                registry, "download_wheel" if failure_stage == "download" else "inspect_wheel_modules", fail
+            )
+        (tmp_path / ".git").mkdir()
+        service = DependencyResolutionService(
+            _MockFS(_sample_doc()), env, registry, ManifestConstraintResolver(env, UTF8ManifestTextReader())
+        )
+        temp_dirs: list[str] = []
+        try:
+            result = service.resolve_and_install(
+                top_module="yaml", missing_module="yaml", optional_package_hint=None,
+                workdir=str(tmp_path), notebook_path=str(tmp_path / "nb.ipynb"),
+                venv_python="target-python", network_timeout=1, temp_dirs=temp_dirs,
+            )
+            assert result.decision == (
+                "pip_install_failed" if failure_stage == "install" else "wheel_download_or_hash_error"
+            )
+            assert not result.installed
+            assert len(temp_dirs) == 1
+            assert Path(temp_dirs[0]).is_dir()
+            if failure_stage != "install":
+                assert env.install_calls == []
+        finally:
+            import shutil
+
+            for directory in temp_dirs:
+                shutil.rmtree(directory, ignore_errors=True)
+
+
+class TestManifestConstraintIntegration:
+    @pytest.mark.parametrize("failure", ["read", "decode", "toml"])
+    def test_pyproject_read_or_syntax_error_blocks_resolution(
+        self, tmp_path: Path, failure: str
+    ) -> None:
+        manifest = tmp_path / "pyproject.toml"
+        manifest.write_text("[project\n" if failure == "toml" else "[project]\n", encoding="utf-8")
+
+        def read_text(path: Path) -> str:
+            if failure == "read":
+                raise OSError("read failed")
+            if failure == "decode":
+                raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid byte")
+            return UTF8ManifestTextReader()(path)
+
+        env = _MockEnv()
+        registry = _MockRegistry({"PyYAML": _yaml_metadata()})
+        service = DependencyResolutionService(
+            _MockFS(_sample_doc()), env, registry, ManifestConstraintResolver(env, read_text)
+        )
+        temp_dirs: list[str] = []
+        result = service.resolve_and_install(
+            top_module="yaml", missing_module="yaml", optional_package_hint=None,
+            workdir=str(tmp_path), notebook_path=str(tmp_path / "notebook.ipynb"),
+            project_root=str(tmp_path), venv_python="target-python", network_timeout=1,
+            temp_dirs=temp_dirs,
+        )
+        assert result.installed is False
+        assert result.decision == "manifest_constraints_deferred"
+        assert result.evidence["manifest_search_status"] == "incomplete"
+        assert result.evidence["constraint_status"] == "deferred"
+        assert result.evidence["manifest_incomplete_files"] == [str(manifest.resolve())]
+        assert result.evidence["manifest_notes"]
+        assert registry.queried_packages == []
+        assert registry.download_calls == []
+        assert env.install_calls == []
+        assert temp_dirs == []
+
+    def test_valid_pyproject_without_dependencies_allows_resolution(self, tmp_path: Path) -> None:
+        (tmp_path / "pyproject.toml").write_text('[project]\nname = "example"\n', encoding="utf-8")
+        outcome, env, registry = _run_manifest_dependency_attempt(tmp_path, project_root=tmp_path)
+        assert outcome[0] is True
+        assert outcome[1].evidence["constraint_status"] == "compatible"
+        assert not outcome[1].evidence["declared_constraints"]
+        assert registry.queried_packages == ["PyYAML"]
+        assert env.install_calls
+
+    def test_explicit_project_root_validation_is_typed(self, tmp_path: Path) -> None:
+        project = tmp_path / "project"
+        outside = tmp_path / "outside"
+        (project / "notebooks").mkdir(parents=True)
+        outside.mkdir()
+        notebook = project / "notebooks" / "example.ipynb"
+
+        valid = ManifestConstraintResolver.find_project_manifest_root(
+            str(notebook), str(project)
+        )
+        assert valid.explicit_root_validation is not None
+        assert valid.explicit_root_validation.status is ExplicitProjectRootStatus.VALID
+
+        invalid = ManifestConstraintResolver.find_project_manifest_root(
+            str(outside / "example.ipynb"), str(project)
+        )
+        assert invalid.explicit_root_validation is not None
+        assert invalid.explicit_root_validation.status is ExplicitProjectRootStatus.INVALID
+
+    def test_restriction_combined_from_manifests_selects_allowed_version_and_records_sources(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / "requirements.txt").write_text("PyYAML>=6.0\n", encoding="utf-8")
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\ndependencies = ["PyYAML<7"]\n', encoding="utf-8"
+        )
+        (outcome, env, registry) = _run_manifest_dependency_attempt(tmp_path, project_root=tmp_path)
+        installed, inconsistency, spec = outcome
+        assert installed is True
+        assert spec == "PyYAML==6.0.2"
+        assert env.install_calls
+        assert registry.download_calls
+        assert inconsistency.evidence["effective_specifier"] == "<7,>=6.0"
+        assert len(inconsistency.evidence["active_constraint_sources"]) == 2
+
+    def test_conflict_and_unavailable_version_do_not_download_or_install(self, tmp_path: Path) -> None:
+        (tmp_path / ".git").mkdir()
+        (tmp_path / "requirements.txt").write_text("PyYAML==6.0.2\n", encoding="utf-8")
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\ndependencies = ["PyYAML==7.0.0"]\n', encoding="utf-8"
+        )
+        outcome, env, registry = _run_manifest_dependency_attempt(tmp_path)
+        assert outcome[0] is False
+        assert outcome[1].evidence["decision"] == "manifest_constraints_conflict"
+        assert env.install_calls == []
+        assert registry.queried_packages == []
+        assert registry.download_calls == []
+
+        (tmp_path / "requirements.txt").write_text("PyYAML>=7,<8\n", encoding="utf-8")
+        (tmp_path / "pyproject.toml").unlink()
+        outcome, env, registry = _run_manifest_dependency_attempt(tmp_path)
+        assert outcome[0] is False
+        assert outcome[1].evidence["decision"] == "no_version_satisfies_constraint"
+        assert env.install_calls == []
+        assert registry.download_calls == []
+
+    def test_target_markers_filter_active_and_inactive_constraints(self, tmp_path: Path) -> None:
+        (tmp_path / ".git").mkdir()
+        (tmp_path / "requirements.txt").write_text(
+            'PyYAML>=6; python_version >= "3.12"\n'
+            'PyYAML<1; python_version < "3.12"\n',
+            encoding="utf-8",
+        )
+        outcome, env, _ = _run_manifest_dependency_attempt(tmp_path)
+        assert outcome[0] is True
+        assert outcome[1].evidence["effective_specifier"] == ">=6"
+        assert [
+            item["active_for_target"]
+            for item in outcome[1].evidence["declared_constraints"]
+        ] == [True, False]
+        assert env.install_calls
+
+    def test_unavailable_target_marker_environment_fails_closed(self, tmp_path: Path) -> None:
+        (tmp_path / ".git").mkdir()
+        (tmp_path / "requirements.txt").write_text(
+            'PyYAML>=6; python_version >= "3.12"\n', encoding="utf-8"
+        )
+        env = _MockEnv(marker_query_available=False)
+        outcome, _, registry = _run_manifest_dependency_attempt(tmp_path, env=env)
+        assert outcome[0] is False
+        assert outcome[1].evidence["decision"] == "manifest_constraints_deferred"
+        assert registry.queried_packages == []
+        assert registry.download_calls == []
+        assert env.install_calls == []
+
+    def test_marker_evaluation_exception_is_recorded_as_unknown_and_fails_closed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (tmp_path / ".git").mkdir()
+        (tmp_path / "requirements.txt").write_text(
+            'PyYAML>=6; python_version >= "3.12"\n', encoding="utf-8"
+        )
+
+        def fail_evaluation(*_args: object, **_kwargs: object) -> bool:
+            raise ValueError("simulated marker evaluation failure")
+
+        monkeypatch.setattr(
+            "nb_repro.application.manifest_constraint_resolver.Marker.evaluate",
+            fail_evaluation,
+        )
+        outcome, env, registry = _run_manifest_dependency_attempt(tmp_path)
+        item = outcome[1].evidence["declared_constraints"][0]
+        assert outcome[0] is False
+        assert outcome[1].evidence["decision"] == "manifest_constraints_deferred"
+        assert item["active_for_target"] is None
+        assert "simulated marker evaluation failure" in item["marker_evaluation_error"]
+        assert registry.queried_packages == []
+        assert registry.download_calls == []
+        assert env.install_calls == []
+
+    def test_manifest_search_is_bounded_and_uses_nearest_root(self, tmp_path: Path) -> None:
+        project = tmp_path / "project"
+        nested = project / "notebooks" / "deep"
+        nested.mkdir(parents=True)
+        (project / "requirements.txt").write_text("PyYAML>=6\n", encoding="utf-8")
+        assert ManifestConstraintResolver.find_project_manifest_root(
+            str(nested / "notebook.ipynb")
+        ).status.value == "incomplete"
+
+        too_deep = tmp_path
+        for index in range(10):
+            too_deep = too_deep / f"level{index}"
+        too_deep.mkdir(parents=True)
+        (tmp_path / "requirements.txt").write_text("PyYAML>=6\n", encoding="utf-8")
+        assert ManifestConstraintResolver.find_project_manifest_root(
+            str(too_deep / "notebook.ipynb")
+        ).status.value == "incomplete"
+
+    def test_manifests_in_nested_and_root_directories_are_combined(self, tmp_path: Path) -> None:
+        project = tmp_path / "project"
+        nested = project / "notebooks"
+        nested.mkdir(parents=True)
+        (project / ".git").mkdir()
+        (nested / "requirements.txt").write_text("PyYAML>=6\n", encoding="utf-8")
+        (project / "pyproject.toml").write_text(
+            '[project]\ndependencies = ["PyYAML<7"]\n', encoding="utf-8"
+        )
+        status, specifier, evidence = ManifestConstraintResolver(_MockEnv(), UTF8ManifestTextReader()).resolve_declared_constraints(str(nested / "notebook.ipynb"), "PyYAML", "target-python")
+        assert status is ConstraintStatus.COMPATIBLE
+        assert specifier == ">=6,<7"
+        assert len(evidence["manifest_files"]) == 2
+        assert evidence["manifest_search_status"] == "complete"
+
+        (nested / "requirements.txt").unlink()
+        (project / "pyproject.toml").unlink()
+        (nested / "pyproject.toml").write_text(
+            '[project]\ndependencies = ["PyYAML<7"]\n', encoding="utf-8"
+        )
+        (project / "requirements.txt").write_text("PyYAML>=6\n", encoding="utf-8")
+        status, specifier, evidence = ManifestConstraintResolver(_MockEnv(), UTF8ManifestTextReader()).resolve_declared_constraints(str(nested / "notebook.ipynb"), "PyYAML", "target-python")
+        assert status is ConstraintStatus.COMPATIBLE
+        assert specifier == "<7,>=6"
+        assert len(evidence["manifest_files"]) == 2
+
+    def test_same_directory_manifests_and_multiple_levels_are_all_read(self, tmp_path: Path) -> None:
+        project = tmp_path / "project"
+        nested = project / "one" / "two"
+        nested.mkdir(parents=True)
+        (project / ".git").mkdir()
+        (project / "requirements.txt").write_text("PyYAML>=5\n", encoding="utf-8")
+        (project / "pyproject.toml").write_text(
+            '[project]\ndependencies = ["PyYAML<9"]\n', encoding="utf-8"
+        )
+        (project / "one" / "requirements.txt").write_text("PyYAML>=6\n", encoding="utf-8")
+        (nested / "pyproject.toml").write_text(
+            '[project]\ndependencies = ["PyYAML<8"]\n', encoding="utf-8"
+        )
+        status, specifier, evidence = ManifestConstraintResolver(_MockEnv(), UTF8ManifestTextReader()).resolve_declared_constraints(str(nested / "notebook.ipynb"), "PyYAML", "target-python")
+        assert status is ConstraintStatus.COMPATIBLE
+        assert specifier == "<8,>=6,>=5,<9"
+        assert len(evidence["manifest_files"]) == 4
+        assert len(evidence["active_constraint_sources"]) == 4
+
+    def test_manifests_above_git_root_are_not_read(self, tmp_path: Path) -> None:
+        outside = tmp_path / "requirements.txt"
+        outside.write_text("PyYAML==0.0\n", encoding="utf-8")
+        project = tmp_path / "repo"
+        project.mkdir()
+        (project / ".git").mkdir()
+        (project / "pyproject.toml").write_text(
+            '[project]\ndependencies = ["PyYAML>=6"]\n', encoding="utf-8"
+        )
+        status, specifier, evidence = ManifestConstraintResolver(_MockEnv(), UTF8ManifestTextReader()).resolve_declared_constraints(str(project / "notebook.ipynb"), "PyYAML", "target-python")
+        assert status is ConstraintStatus.COMPATIBLE
+        assert specifier == ">=6"
+        assert all(str(path).startswith(str(project)) for path in evidence["manifest_files"])
+        assert str(outside) not in evidence["manifest_files"]
+
+    def test_confirmed_absence_keeps_unrestricted_path_but_incomplete_search_blocks(self, tmp_path: Path) -> None:
+        root = tmp_path / "empty-repository"
+        root.mkdir()
+        (root / ".git").mkdir()
+        absent = ManifestConstraintResolver.find_project_manifest_root(str(root / "notebook.ipynb"))
+        assert absent.status.value == "absent"
+        result = ManifestConstraintResolver(_MockEnv(), UTF8ManifestTextReader()).resolve_declared_constraints(str(root / "notebook.ipynb"), "PyYAML", "target-python")
+        assert result[0] is ConstraintStatus.COMPATIBLE
+        assert result[1] is None
+
+        deep = tmp_path
+        for index in range(10):
+            deep = deep / f"incomplete{index}"
+        deep.mkdir(parents=True)
+        outcome, env, registry = _run_manifest_dependency_attempt(deep)
+        assert outcome[0] is False
+        assert outcome[1].evidence["manifest_search_status"] == "incomplete"
+        assert outcome[1].evidence["decision"] == "manifest_constraints_deferred"
+        assert registry.download_calls == []
+        assert env.install_calls == []
+
+    def test_manifest_symlink_cannot_import_constraints_from_outside_root(self, tmp_path: Path) -> None:
+        project = tmp_path / "project"
+        project.mkdir()
+        (project / ".git").mkdir()
+        outside = tmp_path / "outside-requirements.txt"
+        outside.write_text("PyYAML==0.0\n", encoding="utf-8")
+        try:
+            (project / "requirements.txt").symlink_to(outside)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlink creation is unavailable")
+        status, specifier, evidence = ManifestConstraintResolver(_MockEnv(), UTF8ManifestTextReader()).resolve_declared_constraints(str(project / "notebook.ipynb"), "PyYAML", "target-python")
+
+        assert status is ConstraintStatus.DEFERRED
+        assert specifier is None
+        assert evidence["declared_constraints"] == []
+        assert evidence["manifest_search_status"] == "incomplete"
+        assert evidence["manifest_rejected_path"] == str(project / "requirements.txt")
+        assert any("escapes project root" in note for note in evidence["manifest_notes"])
+        outcome, env, registry = _run_manifest_dependency_attempt(project)
+        assert outcome[0] is False
+        assert outcome[1].evidence["manifest_search_status"] == "incomplete"
+        assert registry.queried_packages == []
+        assert registry.download_calls == []
+        assert env.install_calls == []
+
+    @pytest.mark.parametrize("parent_name", ["Users/asus", "trabajo"])
+    def test_ancestor_requirements_without_project_marker_are_not_used(
+        self, tmp_path: Path, parent_name: str
+    ) -> None:
+        foreign = tmp_path.joinpath(*parent_name.split("/"))
+        project = foreign / "proyecto"
+        notebook_dir = project / "notebooks"
+        notebook_dir.mkdir(parents=True)
+        (foreign / "requirements.txt").write_text("PyYAML==0.0\n", encoding="utf-8")
+        outcome, env, registry = _run_manifest_dependency_attempt(
+            project, notebook_path=notebook_dir / "ejemplo.ipynb"
+        )
+        assert outcome[0] is False
+        assert outcome[1].evidence["manifest_search_status"] == "incomplete"
+        assert "not identifiable" in outcome[1].evidence["manifest_search_detail"]
+        assert registry.queried_packages == []
+        assert registry.download_calls == []
+        assert env.install_calls == []
+
+    def test_requirements_only_without_project_root_evidence_is_incomplete(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        project = tmp_path / "project"
+        project.mkdir()
+        (project / "requirements.txt").write_text("PyYAML==6.0.2\n", encoding="utf-8")
+
+        original_exists = Path.exists
+
+        def exists_without_git(path: Path) -> bool:
+            if path.name == ".git":
+                return False
+            return original_exists(path)
+
+        monkeypatch.setattr(Path, "exists", exists_without_git)
+        outcome, env, registry = _run_manifest_dependency_attempt(project)
+        assert outcome[0] is False
+        assert outcome[1].evidence["manifest_search_status"] == "incomplete"
+        assert registry.queried_packages == []
+        assert registry.download_calls == []
+        assert env.install_calls == []
+
+    def test_explicit_project_root_without_git_applies_manifest(self, tmp_path: Path) -> None:
+        project = tmp_path / "project"
+        project.mkdir()
+        (project / "requirements.txt").write_text("PyYAML==6.0.2\n", encoding="utf-8")
+        outcome, env, registry = _run_manifest_dependency_attempt(project, project_root=project)
+        assert outcome[0] is True
+        assert outcome[1].evidence["manifest_search_status"] == "complete"
+        assert outcome[1].evidence["effective_specifier"] == "==6.0.2"
+        assert registry.download_calls
+        assert env.install_calls
+
+    def test_explicit_project_root_outside_notebook_fails_closed(self, tmp_path: Path) -> None:
+        project = tmp_path / "project"
+        unrelated = tmp_path / "unrelated"
+        project.mkdir()
+        unrelated.mkdir()
+        (unrelated / "requirements.txt").write_text("PyYAML==6.0.2\n", encoding="utf-8")
+        outcome, env, registry = _run_manifest_dependency_attempt(
+            project, notebook_path=unrelated / "notebook.ipynb", project_root=project
+        )
+        assert outcome[0] is False
+        assert outcome[1].evidence["manifest_search_status"] == "incomplete"
+        assert outcome[1].evidence["decision"] == "manifest_constraints_deferred"
+        assert registry.queried_packages == []
+        assert registry.download_calls == []
+        assert env.install_calls == []
+
+    def test_explicit_project_root_with_no_manifests_confirms_absence(self, tmp_path: Path) -> None:
+        project = tmp_path / "project"
+        (project / "notebooks").mkdir(parents=True)
+        result = ManifestConstraintResolver.find_project_manifest_root(
+            str(project / "notebooks" / "notebook.ipynb"), str(project)
+        )
+        assert result.status.value == "absent"
+        outcome, env, registry = _run_manifest_dependency_attempt(project, project_root=project)
+        assert outcome[0] is True
+        assert outcome[1].evidence["manifest_search_status"] == "absent"
+        assert registry.queried_packages == ["PyYAML"]
+        assert registry.download_calls
+        assert env.install_calls
+
+    @pytest.mark.parametrize("limit_kind", ["depth", "files"])
+    def test_incomplete_requirements_inclusions_defer_before_registry_or_install(
+        self, tmp_path: Path, limit_kind: str
+    ) -> None:
+        project = tmp_path / "project"
+        project.mkdir()
+        (project / ".git").mkdir()
+        if limit_kind == "depth":
+            chain = [project / f"level{index}.txt" for index in range(1, 11)]
+            (project / "requirements.txt").write_text("-r level1.txt\n", encoding="utf-8")
+            for index, path in enumerate(chain):
+                content = "-r level" + str(index + 2) + ".txt\n" if index < len(chain) - 1 else "PyYAML==6.0.2\n"
+                path.write_text(content, encoding="utf-8")
+            expected_note = "depth limit"
+        else:
+            included = [project / f"dep{index}.txt" for index in range(65)]
+            (project / "requirements.txt").write_text(
+                "".join(f"-r {path.name}\n" for path in included), encoding="utf-8"
+            )
+            for path in included:
+                path.write_text("PyYAML==6.0.2\n", encoding="utf-8")
+            expected_note = "file limit"
+
+        outcome, env, registry = _run_manifest_dependency_attempt(project)
+        assert outcome[0] is False
+        assert outcome[1].evidence["decision"] == "manifest_constraints_deferred"
+        assert outcome[1].evidence["manifest_search_status"] == "incomplete"
+        assert outcome[1].evidence["manifest_incomplete_files"]
+        assert any(
+            expected_note in note for note in outcome[1].evidence["manifest_notes"]
+        )
+        assert registry.queried_packages == []
+        assert registry.download_calls == []
+        assert env.install_calls == []
+
+    def test_complete_empty_requirements_inclusion_remains_unrestricted(self, tmp_path: Path) -> None:
+        project = tmp_path / "project"
+        (project / "notebooks").mkdir(parents=True)
+        (project / ".git").mkdir()
+        (project / "requirements.txt").write_text("-r empty.txt\n", encoding="utf-8")
+        (project / "empty.txt").write_text("# no constraints\n", encoding="utf-8")
+
+        outcome, env, registry = _run_manifest_dependency_attempt(project)
+        assert outcome[0] is True
+        assert outcome[1].evidence["manifest_search_status"] == "complete"
+        assert outcome[1].evidence["constraint_status"] == "compatible"
+        assert outcome[1].evidence["effective_specifier"] is None
+        assert registry.queried_packages == ["PyYAML"]
+        assert registry.download_calls
+        assert env.install_calls
+
+    def test_git_file_is_a_valid_root_boundary(self, tmp_path: Path) -> None:
+        project = tmp_path / "project"
+        project.mkdir()
+        (project / ".git").write_text("gitdir: C:/git/metadata\n", encoding="utf-8")
+        (project / "requirements.txt").write_text("PyYAML>=6\n", encoding="utf-8")
+        result = ManifestConstraintResolver.find_project_manifest_root(
+            str(project / "notebook.ipynb")
+        )
+        assert result.status.value == "complete"
+        assert result.root == project
+        assert result.manifests == (project / "requirements.txt",)
 
 
 class TestOrchestratorDependencyTreatment:
@@ -799,9 +1576,9 @@ class TestOrchestratorDependencyTreatment:
                 2: (CellOutput(output_type="stream", name="stdout", text="ok\n"),),
             }
         )
-        orchestrator = ReproducibilityOrchestrator(fs, env, kernel, registry_port=registry)
+        orchestrator = ReproducibilityOrchestrator(fs, env, kernel, registry_port=registry, cell_transformer=IPythonCellTransformer(), manifest_text_reader=UTF8ManifestTextReader())
         report = orchestrator.verify_notebook(
-            "/repo/nb.ipynb",
+            TEST_NOTEBOOK_PATH,
             config=RuntimeConfig(max_retries=2),
             safety_confirmed=True,
         )
@@ -831,9 +1608,9 @@ class TestOrchestratorDependencyTreatment:
                 2: (CellOutput(output_type="error", ename="ModuleNotFoundError", evalue="No module named 'yaml'"),),
             }
         )
-        orchestrator = ReproducibilityOrchestrator(fs, env, kernel, registry_port=registry)
+        orchestrator = ReproducibilityOrchestrator(fs, env, kernel, registry_port=registry, cell_transformer=IPythonCellTransformer(), manifest_text_reader=UTF8ManifestTextReader())
         report = orchestrator.verify_notebook(
-            "/repo/nb.ipynb",
+            TEST_NOTEBOOK_PATH,
             config=RuntimeConfig(max_retries=5),
             safety_confirmed=True,
         )
@@ -858,8 +1635,8 @@ class TestOrchestratorDependencyTreatment:
         kernel = _ScriptedKernel(
             {1: (CellOutput(output_type="error", ename="ModuleNotFoundError", evalue="No module named 'my_local_mod'"),)}
         )
-        orchestrator = ReproducibilityOrchestrator(fs, env, kernel, registry_port=registry)
-        report = orchestrator.verify_notebook("/repo/nb.ipynb", RuntimeConfig(), safety_confirmed=True)
+        orchestrator = ReproducibilityOrchestrator(fs, env, kernel, registry_port=registry, cell_transformer=IPythonCellTransformer(), manifest_text_reader=UTF8ManifestTextReader())
+        report = orchestrator.verify_notebook(TEST_NOTEBOOK_PATH, RuntimeConfig(), safety_confirmed=True)
 
         assert report.final_status is ExecutionStatus.FAILED
         assert len(report.cycles) == 1
@@ -871,8 +1648,8 @@ class TestOrchestratorDependencyTreatment:
         kernel2 = _ScriptedKernel(
             {1: (CellOutput(output_type="error", ename="ImportError", evalue="cannot import name 'Foo' from 'bar'"),)}
         )
-        orchestrator2 = ReproducibilityOrchestrator(fs, env, kernel2, registry_port=registry)
-        rep2 = orchestrator2.verify_notebook("/repo/nb.ipynb", RuntimeConfig(), safety_confirmed=True)
+        orchestrator2 = ReproducibilityOrchestrator(fs, env, kernel2, registry_port=registry, cell_transformer=IPythonCellTransformer(), manifest_text_reader=UTF8ManifestTextReader())
+        rep2 = orchestrator2.verify_notebook(TEST_NOTEBOOK_PATH, RuntimeConfig(), safety_confirmed=True)
         assert len(rep2.cycles) == 1
         assert registry.queried_packages == []
         assert rep2.inconsistencies[0].resolution_status is ResolutionStatus.UNRESOLVED
@@ -905,8 +1682,8 @@ class TestOrchestratorDependencyTreatment:
         kernel = _ScriptedKernel(
             {1: (CellOutput(output_type="error", ename="ModuleNotFoundError", evalue="No module named 'custom_pkg'"),)}
         )
-        rep = ReproducibilityOrchestrator(fs, env, kernel, registry_port=reg_mismatch).verify_notebook(
-            "/repo/nb.ipynb", RuntimeConfig(), safety_confirmed=True
+        rep = ReproducibilityOrchestrator(fs, env, kernel, registry_port=reg_mismatch, cell_transformer=IPythonCellTransformer(), manifest_text_reader=UTF8ManifestTextReader()).verify_notebook(
+            TEST_NOTEBOOK_PATH, RuntimeConfig(), safety_confirmed=True
         )
         assert env.install_calls == []
         assert rep.inconsistencies[0].evidence["decision"] == "wheel_record_module_mismatch"
@@ -916,8 +1693,8 @@ class TestOrchestratorDependencyTreatment:
         kernel_net = _ScriptedKernel(
             {1: (CellOutput(output_type="error", ename="ModuleNotFoundError", evalue="No module named 'custom_pkg'"),)}
         )
-        rep_net = ReproducibilityOrchestrator(fs, env, kernel_net, registry_port=reg_net).verify_notebook(
-            "/repo/nb.ipynb", RuntimeConfig(), safety_confirmed=True
+        rep_net = ReproducibilityOrchestrator(fs, env, kernel_net, registry_port=reg_net, cell_transformer=IPythonCellTransformer(), manifest_text_reader=UTF8ManifestTextReader()).verify_notebook(
+            TEST_NOTEBOOK_PATH, RuntimeConfig(), safety_confirmed=True
         )
         assert rep_net.inconsistencies[0].evidence["decision"] == "registry_lookup_error"
         assert env.install_calls == []
@@ -931,8 +1708,8 @@ class TestOrchestratorDependencyTreatment:
         kernel_fail = _ScriptedKernel(
             {1: (CellOutput(output_type="error", ename="ModuleNotFoundError", evalue="No module named 'yaml'"),)}
         )
-        rep_pip = ReproducibilityOrchestrator(_MockFS(_sample_doc()), env_fail, kernel_fail, registry_port=reg_ok).verify_notebook(
-            "/repo/nb.ipynb", RuntimeConfig(), safety_confirmed=True
+        rep_pip = ReproducibilityOrchestrator(_MockFS(_sample_doc()), env_fail, kernel_fail, registry_port=reg_ok, cell_transformer=IPythonCellTransformer(), manifest_text_reader=UTF8ManifestTextReader()).verify_notebook(
+            TEST_NOTEBOOK_PATH, RuntimeConfig(), safety_confirmed=True
         )
         assert rep_pip.final_status is ExecutionStatus.FAILED
         assert len(rep_pip.cycles) == 1
@@ -967,10 +1744,10 @@ class TestOrchestratorDependencyTreatment:
         )
 
         orchestrator = ReproducibilityOrchestrator(
-            fs, env, kernel, registry_port=registry
+            fs, env, kernel, registry_port=registry, cell_transformer=IPythonCellTransformer(), manifest_text_reader=UTF8ManifestTextReader()
         )
         report = orchestrator.verify_notebook(
-            "/repo/nb.ipynb",
+            TEST_NOTEBOOK_PATH,
             config=RuntimeConfig(max_retries=0),
             safety_confirmed=True,
         )
@@ -1002,7 +1779,7 @@ class TestOrchestratorDependencyTreatment:
 
     def test_resolves_dependency_and_detects_next_cell_error(self) -> None:
         doc = NotebookDoc(
-            path="/repo/nb.ipynb",
+            path=TEST_NOTEBOOK_PATH,
             cells=(
                 CodeCell(
                     id="c1",
@@ -1102,10 +1879,12 @@ class TestOrchestratorDependencyTreatment:
             env,
             kernel,
             registry_port=registry,
+            cell_transformer=IPythonCellTransformer(),
+            manifest_text_reader=UTF8ManifestTextReader(),
         )
 
         report = orchestrator.verify_notebook(
-            "/repo/nb.ipynb",
+            TEST_NOTEBOOK_PATH,
             config=RuntimeConfig(max_retries=2),
             safety_confirmed=True,
         )
@@ -1155,10 +1934,10 @@ class TestOrchestratorDependencyTreatment:
         )
 
         orchestrator = ReproducibilityOrchestrator(
-            fs, env, kernel, registry_port=registry
+            fs, env, kernel, registry_port=registry, cell_transformer=IPythonCellTransformer(), manifest_text_reader=UTF8ManifestTextReader()
         )
         report = orchestrator.verify_notebook(
-            "/repo/nb.ipynb",
+            TEST_NOTEBOOK_PATH,
             RuntimeConfig(),
             safety_confirmed=True,
         )
@@ -1202,10 +1981,10 @@ class TestOrchestratorDependencyTreatment:
         )
 
         orchestrator = ReproducibilityOrchestrator(
-            fs, env, kernel, registry_port=registry
+            fs, env, kernel, registry_port=registry, cell_transformer=IPythonCellTransformer(), manifest_text_reader=UTF8ManifestTextReader()
         )
         report = orchestrator.verify_notebook(
-            "/repo/nb.ipynb",
+            TEST_NOTEBOOK_PATH,
             config=RuntimeConfig(max_retries=0),
             safety_confirmed=True,
         )
@@ -1266,10 +2045,10 @@ class TestOrchestratorDependencyTreatment:
         )
 
         orchestrator = ReproducibilityOrchestrator(
-            fs, env, kernel, registry_port=registry
+            fs, env, kernel, registry_port=registry, cell_transformer=IPythonCellTransformer(), manifest_text_reader=UTF8ManifestTextReader()
         )
         report = orchestrator.verify_notebook(
-            "/repo/nb.ipynb",
+            TEST_NOTEBOOK_PATH,
             config=RuntimeConfig(max_retries=0),
             safety_confirmed=True,
         )
@@ -1332,10 +2111,10 @@ class TestOrchestratorDependencyTreatment:
         )
 
         orchestrator = ReproducibilityOrchestrator(
-            fs, env, kernel, registry_port=registry
+            fs, env, kernel, registry_port=registry, cell_transformer=IPythonCellTransformer(), manifest_text_reader=UTF8ManifestTextReader()
         )
         report = orchestrator.verify_notebook(
-            "/repo/nb.ipynb",
+            TEST_NOTEBOOK_PATH,
             config=RuntimeConfig(max_retries=0),
             safety_confirmed=True,
         )
@@ -1407,10 +2186,10 @@ class TestOrchestratorDependencyTreatment:
         )
 
         orchestrator = ReproducibilityOrchestrator(
-            fs, env, kernel, registry_port=registry
+            fs, env, kernel, registry_port=registry, cell_transformer=IPythonCellTransformer(), manifest_text_reader=UTF8ManifestTextReader()
         )
         report = orchestrator.verify_notebook(
-            "/repo/nb.ipynb",
+            TEST_NOTEBOOK_PATH,
             config=RuntimeConfig(max_retries=0),
             safety_confirmed=True,
         )
@@ -1468,8 +2247,8 @@ class TestOrchestratorDependencyTreatment:
         )
 
         report = ReproducibilityOrchestrator(
-            fs, env, kernel, registry_port=registry
-        ).verify_notebook("/repo/nb.ipynb", RuntimeConfig(), safety_confirmed=True)
+            fs, env, kernel, registry_port=registry, cell_transformer=IPythonCellTransformer(), manifest_text_reader=UTF8ManifestTextReader()
+        ).verify_notebook(TEST_NOTEBOOK_PATH, RuntimeConfig(), safety_confirmed=True)
 
         assert report.final_status is ExecutionStatus.FAILED
         assert len(report.cycles) == 1
@@ -1531,9 +2310,9 @@ class TestOrchestratorDependencyTreatment:
         )
 
         report = ReproducibilityOrchestrator(
-            fs, env, kernel, registry_port=registry
+            fs, env, kernel, registry_port=registry, cell_transformer=IPythonCellTransformer(), manifest_text_reader=UTF8ManifestTextReader()
         ).verify_notebook(
-            "/repo/nb.ipynb",
+            TEST_NOTEBOOK_PATH,
             config=RuntimeConfig(max_retries=2),
             safety_confirmed=True,
         )
@@ -1584,9 +2363,9 @@ class TestOrchestratorDependencyTreatment:
         )
 
         report = ReproducibilityOrchestrator(
-            fs, env, kernel, registry_port=registry
+            fs, env, kernel, registry_port=registry, cell_transformer=IPythonCellTransformer(), manifest_text_reader=UTF8ManifestTextReader()
         ).verify_notebook(
-            "/repo/nb.ipynb",
+            TEST_NOTEBOOK_PATH,
             config=RuntimeConfig(max_retries=0),
             safety_confirmed=True,
         )

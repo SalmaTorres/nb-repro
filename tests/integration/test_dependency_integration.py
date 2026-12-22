@@ -19,6 +19,8 @@ import pytest
 
 from nb_repro.adapters.secondary.env_adapter import LocalEnvironmentAdapter
 from nb_repro.adapters.secondary.fs_adapter import FsAdapter
+from nb_repro.adapters.secondary.ipython_cell_transformer import IPythonCellTransformer
+from nb_repro.adapters.secondary.manifest_text_reader import UTF8ManifestTextReader
 from nb_repro.adapters.secondary.kernel_adapter import JupyterKernelAdapter
 from nb_repro.adapters.secondary.pypi_adapter import PyPIRegistryAdapter
 from nb_repro.application.orchestrator import ReproducibilityOrchestrator
@@ -284,6 +286,7 @@ def local_pypi_server(tmp_path: Path, ipykernel_wheelhouse: Path):
             "pyyaml_whl": pyyaml_whl,
             "pyyaml_sha": pyyaml_sha,
             "helper_whl": helper_whl,
+            "metadata_map": _BoundHandler.metadata_map,
         }
     finally:
         server.shutdown()
@@ -389,9 +392,12 @@ class TestDependencyIntegration:
             registry_port=PyPIRegistryAdapter(
                 base_url=f"{repeated_attempt_pypi_server['base_url']}/pypi"
             ),
+            cell_transformer=IPythonCellTransformer(),
+            manifest_text_reader=UTF8ManifestTextReader(),
         )
         report = orchestrator.verify_notebook(
             notebook_path=str(notebook_path),
+            project_root=str(project),
             config=RuntimeConfig(
                 max_retries=1,
                 network_timeout=120.0,
@@ -473,9 +479,12 @@ class TestDependencyIntegration:
             env_port=LocalEnvironmentAdapter(),
             kernel_port=JupyterKernelAdapter(),
             registry_port=PyPIRegistryAdapter(base_url=f"{local_pypi_server['base_url']}/pypi"),
+            cell_transformer=IPythonCellTransformer(),
+            manifest_text_reader=UTF8ManifestTextReader(),
         )
         report = orchestrator.verify_notebook(
             notebook_path=str(nb_path),
+            project_root=str(project),
             config=RuntimeConfig(max_retries=2, network_timeout=120.0),
             safety_confirmed=True,
             output_dir=str(out_dir),
@@ -495,6 +504,102 @@ class TestDependencyIntegration:
         # Confirm transitive dep was NOT installed into host Python environment
         with pytest.raises(ModuleNotFoundError):
             __import__("dep_helper")
+
+    def test_manifest_constraints_select_and_install_matching_wheel(
+        self,
+        tmp_path: Path,
+        local_pypi_server: dict,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        wheelhouse = local_pypi_server["wheelhouse"]
+        releases = local_pypi_server["metadata_map"]["PyYAML"]["releases"]
+        for version in ("6.0.1", "6.0.3"):
+            wheel, digest = _build_pure_python_wheel(
+                wheelhouse,
+                dist_name="PyYAML",
+                version=version,
+                module_files={"yaml/__init__.py": f"__version__ = {version!r}\n"},
+            )
+            releases[version] = [{
+                "filename": wheel.name,
+                "packagetype": "bdist_wheel",
+                "url": f"{local_pypi_server['base_url']}/packages/{wheel.name}",
+                "digests": {"sha256": digest},
+                "requires_python": ">=3.8",
+                "yanked": False,
+            }]
+
+        monkeypatch.setenv("PIP_NO_INDEX", "1")
+        monkeypatch.setenv("PIP_FIND_LINKS", str(wheelhouse))
+        project = tmp_path / "constrained_project"
+        project.mkdir()
+        requirements = project / "requirements.txt"
+        pyproject = project / "pyproject.toml"
+        requirements.write_text("PyYAML>=6.0.2\n", encoding="utf-8")
+        pyproject.write_text('[project]\ndependencies = ["PyYAML<6.0.3"]\n', encoding="utf-8")
+        notebook_path = project / "versions.ipynb"
+        notebook = nbformat.v4.new_notebook(
+            cells=[
+                nbformat.v4.new_code_cell(
+                    source="import yaml\nfrom importlib.metadata import version\nprint(version('PyYAML'))",
+                    id="version-cell",
+                    execution_count=1,
+                    outputs=[nbformat.v4.new_output("stream", name="stdout", text="6.0.2\n")],
+                )
+            ],
+            metadata={
+                "kernelspec": {"name": "python3", "language": "python", "display_name": "Python 3"},
+                "language_info": {"name": "python", "version": ".".join(map(str, sys.version_info[:3]))},
+            },
+        )
+        nbformat.write(notebook, notebook_path)
+
+        orchestrator = ReproducibilityOrchestrator(
+            fs_port=FsAdapter(),
+            env_port=LocalEnvironmentAdapter(),
+            kernel_port=JupyterKernelAdapter(),
+            registry_port=PyPIRegistryAdapter(base_url=f"{local_pypi_server['base_url']}/pypi"),
+            cell_transformer=IPythonCellTransformer(),
+            manifest_text_reader=UTF8ManifestTextReader(),
+        )
+        report = orchestrator.verify_notebook(
+            notebook_path=str(notebook_path),
+            project_root=str(project),
+            config=RuntimeConfig(max_retries=2, network_timeout=120.0),
+            safety_confirmed=True,
+        )
+
+        assert report.final_status is ExecutionStatus.MATCHED
+        assert report.exact_match is True
+        assert len(report.cycles) == 2
+        assert report.cycles[0].status is ExecutionStatus.FAILED
+        assert report.cycles[1].status is ExecutionStatus.MATCHED
+        assert report.installed_dependencies == ("PyYAML==6.0.2",)
+        finding = report.inconsistencies[0]
+        assert finding.resolution_status is ResolutionStatus.RESOLVED
+        evidence = finding.evidence
+        assert evidence["selected_version"] == "6.0.2"
+        assert set(evidence["effective_specifier"].split(",")) == {">=6.0.2", "<6.0.3"}
+        assert set(evidence["manifest_files"]) == {str(requirements.resolve()), str(pyproject.resolve())}
+        assert {
+            (item["source_file"], item["specifier"], item["active_for_target"])
+            for item in evidence["declared_constraints"]
+        } == {(str(requirements.resolve()), ">=6.0.2", True), (str(pyproject.resolve()), "<6.0.3", True)}
+
+        # With only the two excluded releases advertised, omitting either bound
+        # would allow an installation. Keep the manifests unchanged.
+        assert set(releases) == {"6.0.1", "6.0.2", "6.0.3"}
+        releases.pop("6.0.2")
+        unavailable = orchestrator.verify_notebook(
+            notebook_path=str(notebook_path),
+            project_root=str(project),
+            config=RuntimeConfig(max_retries=2, network_timeout=120.0),
+            safety_confirmed=True,
+        )
+        assert unavailable.final_status is ExecutionStatus.FAILED
+        assert unavailable.installed_dependencies == ()
+        assert len(unavailable.cycles) == 1
+        assert unavailable.inconsistencies[0].evidence["decision"] == "no_version_satisfies_constraint"
 
     def test_integration_registry_http_404_500_sha256_mismatch_and_record_inspection(
         self,
@@ -577,6 +682,8 @@ class TestDependencyIntegration:
             env_port=LocalEnvironmentAdapter(),
             kernel_port=JupyterKernelAdapter(),
             registry_port=PyPIRegistryAdapter(base_url=f"{local_pypi_server['base_url']}/pypi"),
+            cell_transformer=IPythonCellTransformer(),
+            manifest_text_reader=UTF8ManifestTextReader(),
         )
         rep_imp = orch.verify_notebook(
             str(proj_imp / "imp.ipynb"),
@@ -614,6 +721,7 @@ class TestDependencyIntegration:
             str(proj_pip / "broken.ipynb"),
             RuntimeConfig(max_retries=3, network_timeout=120.0),
             safety_confirmed=True,
+            project_root=str(proj_pip),
         )
         assert rep_pip.final_status is ExecutionStatus.FAILED
         assert len(rep_pip.cycles) == 1
@@ -674,10 +782,13 @@ class TestDependencyIntegration:
             registry_port=PyPIRegistryAdapter(
                 base_url=f"{local_pypi_server['base_url']}/pypi"
             ),
+            cell_transformer=IPythonCellTransformer(),
+            manifest_text_reader=UTF8ManifestTextReader(),
         )
 
         report = orchestrator.verify_notebook(
             notebook_path=str(nb_path),
+            project_root=str(project),
             config=RuntimeConfig(max_retries=3, network_timeout=120.0),
             safety_confirmed=True,
         )

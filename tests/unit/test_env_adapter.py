@@ -115,6 +115,33 @@ def test_target_wheel_tag_query_failure_is_not_replaced_by_host(monkeypatch):
     assert LocalEnvironmentAdapter().get_wheel_tags("python3.8") is None
 
 
+def test_target_marker_environment_is_queried_from_target_and_not_host(monkeypatch):
+    calls = []
+    expected = {
+        "implementation_name": "cpython",
+        "implementation_version": "3.12.0",
+        "os_name": "nt",
+        "platform_machine": "AMD64",
+        "platform_release": "target-release",
+        "platform_system": "Windows",
+        "platform_version": "target-version",
+        "python_full_version": "3.12.0",
+        "platform_python_implementation": "CPython",
+        "python_version": "3.12",
+        "sys_platform": "win32",
+        "extra": "",
+    }
+    monkeypatch.setattr(
+        env_adapter,
+        "_run_json_query",
+        lambda executable, code: calls.append((executable, code)) or expected,
+    )
+
+    assert LocalEnvironmentAdapter().get_marker_environment("isolated-python") == expected
+    assert calls[0][0] == "isolated-python"
+    assert "default_environment" in calls[0][1]
+
+
 def test_failed_target_package_query_is_distinct_from_valid_empty_result(monkeypatch):
     adapter = LocalEnvironmentAdapter()
     monkeypatch.setattr(env_adapter, "_run_json_query", lambda *_a, **_k: None)

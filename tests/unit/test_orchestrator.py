@@ -12,6 +12,8 @@ import pytest
 from nb_repro.domain.exception_classifier import classify_error_output
 from nb_repro.adapters.secondary import kernel_adapter
 from nb_repro.adapters.secondary.env_adapter import LocalEnvironmentAdapter
+from nb_repro.adapters.secondary.ipython_cell_transformer import IPythonCellTransformer
+from nb_repro.adapters.secondary.manifest_text_reader import UTF8ManifestTextReader
 from nb_repro.adapters.secondary.kernel_adapter import JupyterKernelAdapter
 from nb_repro.domain.models import (
     BatchReport,
@@ -345,7 +347,7 @@ class TestOrchestratorStateMachine:
         fs = FakeFileSystemPort(doc, dir_sha256="initial_sha")
         env = FakeEnvironmentPort(fs_port=fs)
         kernel = FakeKernelPort()
-        orchestrator = ReproducibilityOrchestrator(fs_port=fs, env_port=env, kernel_port=kernel)
+        orchestrator = ReproducibilityOrchestrator(fs_port=fs, env_port=env, kernel_port=kernel, cell_transformer=IPythonCellTransformer(), manifest_text_reader=UTF8ManifestTextReader())
 
         report = orchestrator.verify_notebook(
             notebook_path="/repo/demo.ipynb",
@@ -381,7 +383,7 @@ class TestOrchestratorStateMachine:
         fs = FakeFileSystemPort(doc)
         env = FakeEnvironmentPort(fs_port=fs)
         kernel = FakeKernelPort()
-        orchestrator = ReproducibilityOrchestrator(fs_port=fs, env_port=env, kernel_port=kernel)
+        orchestrator = ReproducibilityOrchestrator(fs_port=fs, env_port=env, kernel_port=kernel, cell_transformer=IPythonCellTransformer(), manifest_text_reader=UTF8ManifestTextReader())
 
         report = orchestrator.verify_notebook(
             notebook_path="/repo/r_nb.ipynb",
@@ -403,7 +405,7 @@ class TestOrchestratorStateMachine:
         fs = FakeFileSystemPort(doc)
         env = FakeEnvironmentPort(fs_port=fs)
         kernel = FakeKernelPort()
-        orchestrator = ReproducibilityOrchestrator(fs_port=fs, env_port=env, kernel_port=kernel)
+        orchestrator = ReproducibilityOrchestrator(fs_port=fs, env_port=env, kernel_port=kernel, cell_transformer=IPythonCellTransformer(), manifest_text_reader=UTF8ManifestTextReader())
 
         report = orchestrator.verify_notebook(
             notebook_path="/repo/demo.ipynb",
@@ -426,7 +428,7 @@ class TestOrchestratorStateMachine:
         fs.validate_workdir_size = fail_workdir_limit  # type: ignore[method-assign]
         env = FakeEnvironmentPort(fs_port=fs)
         kernel = FakeKernelPort()
-        orchestrator = ReproducibilityOrchestrator(fs_port=fs, env_port=env, kernel_port=kernel)
+        orchestrator = ReproducibilityOrchestrator(fs_port=fs, env_port=env, kernel_port=kernel, cell_transformer=IPythonCellTransformer(), manifest_text_reader=UTF8ManifestTextReader())
 
         report = orchestrator.verify_notebook(
             notebook_path="/repo/demo.ipynb",
@@ -449,7 +451,7 @@ class TestOrchestratorStateMachine:
         fs.compute_file_sha256 = lambda _path: "corrupt_file_sha"  # type: ignore[method-assign]
         env = FakeEnvironmentPort(fs_port=fs)
         kernel = FakeKernelPort()
-        orchestrator = ReproducibilityOrchestrator(fs_port=fs, env_port=env, kernel_port=kernel)
+        orchestrator = ReproducibilityOrchestrator(fs_port=fs, env_port=env, kernel_port=kernel, cell_transformer=IPythonCellTransformer(), manifest_text_reader=UTF8ManifestTextReader())
 
         report = orchestrator.verify_notebook(
             notebook_path="/repo/corrupt.ipynb",
@@ -481,6 +483,8 @@ class TestOrchestratorStateMachine:
                 fs_port=fs,
                 env_port=env,
                 kernel_port=kernel,
+                cell_transformer=IPythonCellTransformer(),
+                manifest_text_reader=UTF8ManifestTextReader(),
             )
 
             report = orchestrator.verify_notebook(
@@ -506,7 +510,7 @@ class TestOrchestratorStateMachine:
         )
         env = FakeEnvironmentPort(fs_port=fs)
         kernel = FakeKernelPort()
-        orchestrator = ReproducibilityOrchestrator(fs_port=fs, env_port=env, kernel_port=kernel)
+        orchestrator = ReproducibilityOrchestrator(fs_port=fs, env_port=env, kernel_port=kernel, cell_transformer=IPythonCellTransformer(), manifest_text_reader=UTF8ManifestTextReader())
 
         batch = orchestrator.verify_target(
             target_path="/repo",
@@ -534,7 +538,7 @@ class TestOrchestratorStateMachine:
             return cell
 
         kernel = FakeKernelPort(cell_handler=flaky_handler)
-        orchestrator = ReproducibilityOrchestrator(fs_port=fs, env_port=env, kernel_port=kernel)
+        orchestrator = ReproducibilityOrchestrator(fs_port=fs, env_port=env, kernel_port=kernel, cell_transformer=IPythonCellTransformer(), manifest_text_reader=UTF8ManifestTextReader())
 
         report = orchestrator.verify_notebook(
             notebook_path="/repo/demo.ipynb",
@@ -567,6 +571,8 @@ class TestOrchestratorStateMachine:
             fs_port=fs,
             env_port=env,
             kernel_port=kernel_timeout,
+            cell_transformer=IPythonCellTransformer(),
+            manifest_text_reader=UTF8ManifestTextReader(),
         )
 
         report = orchestrator.verify_notebook(
@@ -592,6 +598,8 @@ class TestOrchestratorStateMachine:
             fs_port=fs2,
             env_port=env2,
             kernel_port=kernel_boom,
+            cell_transformer=IPythonCellTransformer(),
+            manifest_text_reader=UTF8ManifestTextReader(),
         )
         with pytest.raises(OSError, match="unhandled system error"):
             orchestrator2.verify_notebook(
@@ -612,7 +620,7 @@ class TestOrchestratorStateMachine:
             return cell
 
         kernel = FakeKernelPort(cell_handler=tamper_handler)
-        orchestrator = ReproducibilityOrchestrator(fs_port=fs, env_port=env, kernel_port=kernel)
+        orchestrator = ReproducibilityOrchestrator(fs_port=fs, env_port=env, kernel_port=kernel, cell_transformer=IPythonCellTransformer(), manifest_text_reader=UTF8ManifestTextReader())
 
         report = orchestrator.verify_notebook(
             notebook_path="/repo/demo.ipynb",
@@ -637,7 +645,7 @@ class TestOrchestratorStateMachine:
         env = FakeEnvironmentPort(fs_port=fs)
         kernel = FakeKernelPort()
         cfg = RuntimeConfig(max_retries=2, cell_timeout=45.0)
-        orchestrator = ReproducibilityOrchestrator(fs_port=fs, env_port=env, kernel_port=kernel)
+        orchestrator = ReproducibilityOrchestrator(fs_port=fs, env_port=env, kernel_port=kernel, cell_transformer=IPythonCellTransformer(), manifest_text_reader=UTF8ManifestTextReader())
 
         batch = orchestrator.verify_target(
             target_path="/repo",
@@ -680,7 +688,7 @@ class TestOrchestratorStateMachine:
             ),
         )
         kernel = FakeKernelPort()
-        orchestrator = ReproducibilityOrchestrator(fs_port=fs, env_port=env, kernel_port=kernel)
+        orchestrator = ReproducibilityOrchestrator(fs_port=fs, env_port=env, kernel_port=kernel, cell_transformer=IPythonCellTransformer(), manifest_text_reader=UTF8ManifestTextReader())
 
         report = orchestrator.verify_notebook(
             notebook_path="/repo/py313.ipynb",
@@ -713,6 +721,8 @@ class TestOrchestratorStateMachine:
             fs_port=fs,
             env_port=env,
             kernel_port=kernel,
+            cell_transformer=IPythonCellTransformer(),
+            manifest_text_reader=UTF8ManifestTextReader(),
         )
 
         report = orchestrator.verify_notebook(
@@ -1017,6 +1027,8 @@ class TestEnvAndKernelConsolidation:
             fs_port=fs,
             env_port=env,
             kernel_port=kernel,
+            cell_transformer=IPythonCellTransformer(),
+            manifest_text_reader=UTF8ManifestTextReader(),
         )
 
         report = orchestrator.verify_notebook(

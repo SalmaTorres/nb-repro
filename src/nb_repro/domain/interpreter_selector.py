@@ -11,10 +11,15 @@ import re
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
-
-from IPython.core.interactiveshell import InteractiveShell
+from typing import Protocol
 
 from nb_repro.domain.models import NotebookDoc, SkipReason
+
+
+class CellTransformer(Protocol):
+    """Transform notebook cell syntax into Python source for grammar validation."""
+
+    def __call__(self, source: str, /) -> str: ...
 
 _VERSION_RE = re.compile(
     r"^\s*(\d+)\.(\d+)(?:\.(\d+))?(?:[a-zA-Z0-9._+-]*)?\s*$"
@@ -251,16 +256,17 @@ def _select_best_candidate(
 def _check_grammar_compatibility(
     doc: NotebookDoc,
     target_version: tuple[int, int, int],
+    *,
+    cell_transformer: CellTransformer,
 ) -> tuple[SkipReason | None, str]:
     runtime_py = (sys.version_info.major, sys.version_info.minor)
     target_py = (target_version[0], target_version[1])
 
-    shell = InteractiveShell.instance()
     for cell in doc.cells:
         if not cell.source.strip():
             continue
         try:
-            source = shell.transform_cell(cell.source)
+            source = cell_transformer(cell.source)
             if (3, 4) <= target_py <= runtime_py:
                 ast.parse(source, mode="exec", feature_version=target_py)
             elif target_py <= runtime_py:
@@ -282,6 +288,8 @@ def select_compatible_interpreter(
     available_interpreters: Sequence[tuple[str, tuple[int, int, int]]] = (),
     host_version: tuple[int, int, int] | None = None,
     allow_host_fallback: bool = False,
+    *,
+    cell_transformer: CellTransformer,
 ) -> ValidationResult:
     """Validate notebook metadata/grammar and choose the best compatible local interpreter."""
     effective_host = (
@@ -335,7 +343,9 @@ def select_compatible_interpreter(
         )
 
     selected_exe, selected_ver = chosen
-    grammar_reason, grammar_detail = _check_grammar_compatibility(doc, selected_ver)
+    grammar_reason, grammar_detail = _check_grammar_compatibility(
+        doc, selected_ver, cell_transformer=cell_transformer
+    )
     if grammar_reason is not None:
         return ValidationResult(
             is_valid=False,
@@ -364,6 +374,8 @@ def select_compatible_interpreter(
 def validate_notebook(
     doc: NotebookDoc,
     host_version: tuple[int, int, int] | None = None,
+    *,
+    cell_transformer: CellTransformer,
 ) -> ValidationResult:
     """Validate notebook language, version/kernelspec metadata, and grammar against host."""
     return select_compatible_interpreter(
@@ -372,4 +384,5 @@ def validate_notebook(
             sys.version_info.major, sys.version_info.minor, sys.version_info.micro
         )),),
         host_version=host_version,
+        cell_transformer=cell_transformer,
     )

@@ -8,6 +8,7 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
+from nb_repro.adapters.secondary.ipython_cell_transformer import IPythonCellTransformer
 from nb_repro.domain import (
     comparator,
     dependency_manager,
@@ -285,6 +286,21 @@ class TestDomainPurityAndModels:
 class TestInterpreterSelector:
     """Verify pre-validation rules for language, metadata, and Python grammar."""
 
+    def test_cell_transformer_is_propagated_to_grammar_check(self) -> None:
+        doc = self._make_doc(
+            source="%custom command",
+            metadata={"language_info": {"name": "python", "version": "3.12.0"}},
+        )
+        calls: list[str] = []
+
+        def transform(source: str) -> str:
+            calls.append(source)
+            return "value = 1"
+
+        result = validate_notebook(doc, host_version=(3, 12, 0), cell_transformer=transform)
+        assert result.is_valid is True
+        assert calls == ["%custom command"]
+
     @staticmethod
     def _make_doc(
         source: str = "x = 1\nprint(x)",
@@ -304,7 +320,7 @@ class TestInterpreterSelector:
                 "language_info": {"name": "python", "version": "3.12.4"},
             },
         )
-        result = validate_notebook(doc, host_version=(3, 12, 4))
+        result = validate_notebook(doc, host_version=(3, 12, 4), cell_transformer=IPythonCellTransformer())
         assert result.is_valid is True
         assert result.skip_reason is None
         assert result.detected_python_version == (3, 12, 4)
@@ -317,7 +333,7 @@ class TestInterpreterSelector:
                 "language_info": {"name": "python", "version": "3.10.12"},
             },
         )
-        result = validate_notebook(doc, host_version=(3, 12, 0))
+        result = validate_notebook(doc, host_version=(3, 12, 0), cell_transformer=IPythonCellTransformer())
         assert result.is_valid is False
         assert result.skip_reason is SkipReason.INCOMPATIBLE_PYTHON_VERSION
         assert result.detected_python_version == (3, 10, 12)
@@ -327,7 +343,7 @@ class TestInterpreterSelector:
             source="a = 2 + 2",
             metadata={"kernelspec": {"name": "python3", "language": "python"}},
         )
-        result = validate_notebook(doc, host_version=(3, 12, 0))
+        result = validate_notebook(doc, host_version=(3, 12, 0), cell_transformer=IPythonCellTransformer())
         assert result.is_valid is True
         assert result.skip_reason is None
 
@@ -342,19 +358,19 @@ class TestInterpreterSelector:
     )
     def test_non_python_language_is_skipped(self, metadata: dict) -> None:
         doc = self._make_doc(source="x <- 1", metadata=metadata)
-        result = validate_notebook(doc, host_version=(3, 12, 0))
+        result = validate_notebook(doc, host_version=(3, 12, 0), cell_transformer=IPythonCellTransformer())
         assert result.is_valid is False
         assert result.skip_reason is SkipReason.NON_PYTHON_LANGUAGE
 
     def test_missing_language_metadata_is_skipped(self) -> None:
         doc = self._make_doc(metadata={})
-        result = validate_notebook(doc, host_version=(3, 12, 0))
+        result = validate_notebook(doc, host_version=(3, 12, 0), cell_transformer=IPythonCellTransformer())
         assert result.is_valid is False
         assert result.skip_reason is SkipReason.MISSING_LANGUAGE_METADATA
 
     def test_language_info_without_version_and_without_kernelspec_is_skipped(self) -> None:
         doc = self._make_doc(metadata={"language_info": {"name": "python"}})
-        result = validate_notebook(doc, host_version=(3, 12, 0))
+        result = validate_notebook(doc, host_version=(3, 12, 0), cell_transformer=IPythonCellTransformer())
         assert result.is_valid is False
         assert result.skip_reason is SkipReason.MISSING_LANGUAGE_METADATA
 
@@ -363,7 +379,7 @@ class TestInterpreterSelector:
         doc = self._make_doc(
             metadata={"language_info": {"name": "python", "version": bad_version}},
         )
-        result = validate_notebook(doc, host_version=(3, 12, 0))
+        result = validate_notebook(doc, host_version=(3, 12, 0), cell_transformer=IPythonCellTransformer())
         assert result.is_valid is False
         assert result.skip_reason is SkipReason.INVALID_VERSION_METADATA
 
@@ -372,7 +388,7 @@ class TestInterpreterSelector:
         doc = self._make_doc(
             metadata={"language_info": {"name": "python", "version": notebook_ver}},
         )
-        result = validate_notebook(doc, host_version=(3, 12, 5))
+        result = validate_notebook(doc, host_version=(3, 12, 5), cell_transformer=IPythonCellTransformer())
         assert result.is_valid is False
         assert result.skip_reason is SkipReason.INCOMPATIBLE_PYTHON_VERSION
 
@@ -384,7 +400,7 @@ class TestInterpreterSelector:
                 "language_info": {"name": "python", "version": "3.12.0"},
             },
         )
-        result = validate_notebook(doc, host_version=(3, 12, 0))
+        result = validate_notebook(doc, host_version=(3, 12, 0), cell_transformer=IPythonCellTransformer())
         assert result.is_valid is False
         assert result.skip_reason is SkipReason.INCOMPATIBLE_KERNELSPEC
 
@@ -393,7 +409,7 @@ class TestInterpreterSelector:
             source='print "hello python 2"',
             metadata={"language_info": {"name": "python", "version": "3.12.0"}},
         )
-        result = validate_notebook(doc, host_version=(3, 12, 0))
+        result = validate_notebook(doc, host_version=(3, 12, 0), cell_transformer=IPythonCellTransformer())
         assert result.is_valid is False
         assert result.skip_reason is SkipReason.SYNTAX_INCOMPATIBLE
 
@@ -414,7 +430,7 @@ class TestInterpreterSelector:
             metadata={"language_info": {"name": "python", "version": "3.12.0"}},
         )
 
-        result = validate_notebook(doc, host_version=(3, 12, 0))
+        result = validate_notebook(doc, host_version=(3, 12, 0), cell_transformer=IPythonCellTransformer())
 
         assert result.is_valid is True
         assert result.skip_reason is None
@@ -424,7 +440,7 @@ class TestInterpreterSelector:
             source="type Vector = list[float]",
             metadata={"language_info": {"name": "python", "version": "3.11.8"}},
         )
-        result = validate_notebook(doc, host_version=(3, 11, 8))
+        result = validate_notebook(doc, host_version=(3, 11, 8), cell_transformer=IPythonCellTransformer())
         assert result.is_valid is False
         assert result.skip_reason is SkipReason.SYNTAX_INCOMPATIBLE
 
@@ -440,6 +456,7 @@ class TestInterpreterSelector:
                 ("/usr/bin/python3.13", (3, 13, 1)),
             ],
             host_version=(3, 12, 4),
+            cell_transformer=IPythonCellTransformer(),
         )
         assert result.is_valid is True
         assert result.selected_executable == "/usr/bin/python3.13"
@@ -458,6 +475,7 @@ class TestInterpreterSelector:
             ],
             host_version=(3, 12, 0),
             allow_host_fallback=False,
+            cell_transformer=IPythonCellTransformer(),
         )
         assert result.is_valid
         assert result.selected_executable == f"python3.{minor}"
@@ -471,6 +489,7 @@ class TestInterpreterSelector:
             available_interpreters=[("python3.12", (3, 12, 0))],
             host_version=(3, 12, 0),
             allow_host_fallback=False,
+            cell_transformer=IPythonCellTransformer(),
         )
         assert result.is_valid is False
         assert result.skip_reason is SkipReason.INCOMPATIBLE_PYTHON_VERSION

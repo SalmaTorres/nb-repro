@@ -1,0 +1,384 @@
+"""Application service for locating and resolving declared manifest constraints."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from enum import StrEnum
+from pathlib import Path
+
+from packaging.markers import Marker
+from packaging.utils import canonicalize_name
+
+from nb_repro.domain.manifest_parser import (
+    ConstraintStatus,
+    DependencyConstraint,
+    DependencyManifestParser,
+    ManifestAnalysis,
+    ManifestTextReader,
+)
+from nb_repro.domain.ports import EnvironmentPort
+
+_MANIFEST_SEARCH_MAX_PARENTS = 8
+_PEP508_MARKER_KEYS = frozenset(
+    {
+        "implementation_name",
+        "implementation_version",
+        "os_name",
+        "platform_machine",
+        "platform_release",
+        "platform_system",
+        "platform_version",
+        "python_full_version",
+        "platform_python_implementation",
+        "python_version",
+        "sys_platform",
+        "extra",
+    }
+)
+_SUPPORTED_MANIFEST_NAMES = ("requirements.txt", "pyproject.toml")
+
+
+class ManifestSearchStatus(StrEnum):
+    ABSENT = "absent"
+    COMPLETE = "complete"
+    INCOMPLETE = "incomplete"
+
+
+class ExplicitProjectRootStatus(StrEnum):
+    VALID = "valid"
+    INVALID = "invalid"
+
+
+@dataclass(frozen=True, slots=True)
+class ExplicitProjectRootValidation:
+    status: ExplicitProjectRootStatus
+    root: Path | None
+    detail: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class ManifestSearchResult:
+    status: ManifestSearchStatus
+    root: Path | None = None
+    manifests: tuple[Path, ...] = ()
+    detail: str = ""
+    explicit_root_validation: ExplicitProjectRootValidation | None = None
+
+
+class ManifestConstraintResolver:
+    """Resolve a package's manifest constraints for the isolated target interpreter."""
+
+    def __init__(self, env_port: EnvironmentPort, read_text: ManifestTextReader) -> None:
+        self._env_port = env_port
+        self._read_text = read_text
+
+    def _get_marker_environment(self, python_exe: str) -> dict[str, str] | None:
+        getter = getattr(self._env_port, "get_marker_environment", None)
+        if callable(getter):
+            values = getter(python_exe)
+            if isinstance(values, dict) and all(
+                isinstance(key, str) and isinstance(value, str)
+                for key, value in values.items()
+            ) and _PEP508_MARKER_KEYS.issubset(values):
+                return dict(values)
+        return None
+
+    @staticmethod
+    def find_project_manifest_root(
+        notebook_path: str, project_root: str | None = None
+    ) -> ManifestSearchResult:
+        """Find a .git boundary or use a caller supplied project root.
+
+        Manifest files are never evidence that an ancestor belongs to the project.
+        """
+        notebook = Path(notebook_path).resolve(strict=False)
+        if project_root is not None:
+            try:
+                root = Path(project_root).resolve(strict=True)
+                if not root.is_dir():
+                    raise NotADirectoryError(str(root))
+                if not notebook.parent.is_relative_to(root):
+                    validation = ExplicitProjectRootValidation(
+                        ExplicitProjectRootStatus.INVALID,
+                        root,
+                        f"Notebook {notebook} is outside explicit project root {root}",
+                    )
+                    return ManifestSearchResult(
+                        ManifestSearchStatus.INCOMPLETE,
+                        detail=validation.detail,
+                        explicit_root_validation=validation,
+                    )
+            except (OSError, RuntimeError, ValueError) as exc:
+                validation = ExplicitProjectRootValidation(
+                    ExplicitProjectRootStatus.INVALID,
+                    None,
+                    f"Invalid explicit project root {project_root}: {exc}",
+                )
+                return ManifestSearchResult(
+                    ManifestSearchStatus.INCOMPLETE,
+                    detail=validation.detail,
+                    explicit_root_validation=validation,
+                )
+            validation = ExplicitProjectRootValidation(
+                ExplicitProjectRootStatus.VALID, root
+            )
+            current = notebook.parent
+            manifests: list[Path] = []
+            while True:
+                try:
+                    manifests.extend(
+                        current / name
+                        for name in _SUPPORTED_MANIFEST_NAMES
+                        if (current / name).is_file()
+                    )
+                except OSError as exc:
+                    return ManifestSearchResult(
+                        ManifestSearchStatus.INCOMPLETE,
+                        root=root,
+                        manifests=tuple(manifests),
+                        detail=f"Could not inspect {current}: {exc}",
+                        explicit_root_validation=validation,
+                    )
+                if current == root:
+                    break
+                current = current.parent
+            ordered = tuple(reversed(manifests))
+            status = (
+                ManifestSearchStatus.COMPLETE
+                if ordered
+                else ManifestSearchStatus.ABSENT
+            )
+            return ManifestSearchResult(
+                status,
+                root=root,
+                manifests=ordered,
+                detail=(
+                    "explicit_project_root"
+                    if ordered
+                    else "explicit_project_root_without_manifests"
+                ),
+                explicit_root_validation=validation,
+            )
+
+        current = notebook.parent
+        manifests_by_dir: dict[Path, tuple[Path, ...]] = {}
+        visited_root = False
+
+        for depth in range(_MANIFEST_SEARCH_MAX_PARENTS + 1):
+            try:
+                found = tuple(
+                    current / name
+                    for name in _SUPPORTED_MANIFEST_NAMES
+                    if (current / name).is_file()
+                )
+                is_repository_root = (current / ".git").exists()
+            except OSError as exc:
+                return ManifestSearchResult(
+                    ManifestSearchStatus.INCOMPLETE,
+                    detail=f"Could not inspect {current}: {exc}",
+                )
+            if found:
+                manifests_by_dir[current] = found
+            if is_repository_root:
+                ordered = tuple(
+                    manifest
+                    for directory, items in manifests_by_dir.items()
+                    if directory == current or directory.is_relative_to(current)
+                    for manifest in items
+                )
+                return ManifestSearchResult(
+                    ManifestSearchStatus.COMPLETE if ordered else ManifestSearchStatus.ABSENT,
+                    root=current,
+                    manifests=ordered,
+                    detail="repository_root" if ordered else "repository_root_without_manifests",
+                )
+
+            parent = current.parent
+            if parent == current:
+                visited_root = True
+                break
+            if depth == _MANIFEST_SEARCH_MAX_PARENTS:
+                break
+            current = parent
+
+        if visited_root:
+            detail = "No .git boundary; project root is not identifiable"
+        else:
+            detail = (
+                f"No .git boundary found within {_MANIFEST_SEARCH_MAX_PARENTS} "
+                "parent levels; project root is not identifiable"
+            )
+        return ManifestSearchResult(
+            ManifestSearchStatus.INCOMPLETE,
+            manifests=tuple(path for items in manifests_by_dir.values() for path in items),
+            detail=detail,
+        )
+
+    def resolve_declared_constraints(
+        self,
+        notebook_path: str,
+        package_name: str,
+        target_python: str,
+        project_root: str | None = None,
+        search_result: ManifestSearchResult | None = None,
+    ) -> tuple[ConstraintStatus, str | None, dict[str, object]]:
+        """Read project manifests and return only the target-active package constraints."""
+        search = search_result or self.find_project_manifest_root(notebook_path, project_root)
+        analyses: list[ManifestAnalysis] = []
+        notes: list[str] = []
+        incomplete_manifests: list[str] = []
+        search_evidence: dict[str, object] = {
+            "manifest_search_status": search.status.value,
+            "manifest_project_root": str(search.root) if search.root is not None else None,
+            "manifest_files": [str(path) for path in search.manifests],
+            "manifest_search_detail": search.detail,
+        }
+        if search.status is ManifestSearchStatus.INCOMPLETE:
+            return ConstraintStatus.DEFERRED, None, {
+                **search_evidence,
+                "constraint_status": ConstraintStatus.DEFERRED.value,
+                "effective_specifier": None,
+                "declared_constraints": [],
+                "manifest_notes": [search.detail],
+                "marker_environment_source": None,
+            }
+        if search.status is ManifestSearchStatus.COMPLETE and search.root is not None:
+            parser = DependencyManifestParser(search.root)
+            for manifest_path in search.manifests:
+                try:
+                    if manifest_path.name == "requirements.txt":
+                        analysis = parser.parse_requirements(manifest_path, read_text=self._read_text)
+                    else:
+                        analysis = parser.parse_pyproject(manifest_path, read_text=self._read_text)
+                except ValueError as exc:
+                    cause = f"{manifest_path}: manifest rejected for path security: {exc}"
+                    return ConstraintStatus.DEFERRED, None, {
+                        **search_evidence,
+                        "manifest_search_status": ManifestSearchStatus.INCOMPLETE.value,
+                        "manifest_rejected_path": str(manifest_path),
+                        "manifest_rejection_cause": str(exc),
+                        "constraint_status": ConstraintStatus.DEFERRED.value,
+                        "effective_specifier": None,
+                        "declared_constraints": [],
+                        "manifest_notes": [cause],
+                        "marker_environment_source": None,
+                    }
+                except OSError as exc:
+                    notes.append(f"{manifest_path}: manifest rejected: {exc}")
+                    continue
+                security_notes = tuple(
+                    note for note in analysis.notes if "escapes project root" in note
+                )
+                if security_notes:
+                    return ConstraintStatus.DEFERRED, None, {
+                        **search_evidence,
+                        "manifest_search_status": ManifestSearchStatus.INCOMPLETE.value,
+                        "manifest_rejected_path": str(manifest_path),
+                        "manifest_rejection_cause": list(security_notes),
+                        "constraint_status": ConstraintStatus.DEFERRED.value,
+                        "effective_specifier": None,
+                        "declared_constraints": [],
+                        "manifest_notes": [*notes, *analysis.notes],
+                        "marker_environment_source": None,
+                    }
+                analyses.append(analysis)
+                notes.extend(analysis.notes)
+                if analysis.incomplete:
+                    incomplete_manifests.append(str(manifest_path))
+
+        if incomplete_manifests:
+            partial_constraints = tuple(
+                constraint
+                for analysis in analyses
+                for constraint in analysis.for_package(package_name)
+            )
+            return ConstraintStatus.DEFERRED, None, {
+                **search_evidence,
+                "manifest_search_status": ManifestSearchStatus.INCOMPLETE.value,
+                "constraint_status": ConstraintStatus.DEFERRED.value,
+                "effective_specifier": None,
+                "declared_constraints": [
+                    self._constraint_evidence(item, None) for item in partial_constraints
+                ],
+                "manifest_incomplete_files": incomplete_manifests,
+                "manifest_notes": notes,
+                "marker_environment_source": None,
+            }
+
+        declared = tuple(
+            constraint
+            for analysis in analyses
+            for constraint in analysis.for_package(package_name)
+        )
+        evidence_items: list[dict[str, object]] = []
+        active: list[DependencyConstraint] = []
+        marker_environment: dict[str, str] | None = None
+        has_markers = any(item.marker is not None for item in declared)
+        if has_markers:
+            marker_environment = self._get_marker_environment(target_python)
+            if marker_environment is None:
+                evidence_items = [self._constraint_evidence(item, None) for item in declared]
+                return ConstraintStatus.DEFERRED, None, {
+                    **search_evidence,
+                    "constraint_status": ConstraintStatus.DEFERRED.value,
+                    "effective_specifier": None,
+                    "declared_constraints": evidence_items,
+                    "manifest_notes": notes,
+                    "marker_environment_source": "target_interpreter_unavailable",
+                }
+
+        marker_failed = False
+        for item in declared:
+            applies = True
+            marker_error: str | None = None
+            if item.marker is not None:
+                try:
+                    applies = Marker(item.marker).evaluate(environment=marker_environment)
+                except Exception as exc:  # malformed or unsupported target marker environment
+                    applies = None
+                    marker_error = str(exc)
+                    marker_failed = True
+            evidence_items.append(self._constraint_evidence(item, applies, marker_error))
+            if applies is True:
+                active.append(replace(item, marker=None))
+
+        if marker_failed:
+            return ConstraintStatus.DEFERRED, None, {
+                **search_evidence,
+                "constraint_status": ConstraintStatus.DEFERRED.value,
+                "effective_specifier": None,
+                "declared_constraints": evidence_items,
+                "manifest_notes": notes,
+                "marker_environment_source": "target_interpreter_query",
+            }
+
+        combined = ManifestAnalysis(tuple(active), tuple(notes)).analyze_package(package_name)
+        effective_specifier = ",".join(item.specifier for item in active if item.specifier) or None
+        evidence = {
+            **search_evidence,
+            "constraint_status": combined.status.value,
+            "effective_specifier": effective_specifier,
+            "declared_constraints": evidence_items,
+            "active_constraint_sources": [
+                {"source_file": item.source_file, "line_number": item.line_number}
+                for item in active
+            ],
+            "manifest_notes": notes,
+            "marker_environment_source": "target_interpreter_query" if has_markers else None,
+        }
+        return combined.status, effective_specifier, evidence
+
+    @staticmethod
+    def _constraint_evidence(
+        constraint: DependencyConstraint, active: bool | None, marker_error: str | None = None
+    ) -> dict[str, object]:
+        return {
+            "package_name": constraint.package_name,
+            "specifier": constraint.specifier,
+            "marker": constraint.marker,
+            "active_for_target": active,
+            "marker_evaluation_error": marker_error,
+            "source_file": constraint.source_file,
+            "line_number": constraint.line_number,
+            "extras": list(constraint.extras),
+        }

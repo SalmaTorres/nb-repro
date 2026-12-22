@@ -9,7 +9,9 @@ import typer
 
 from nb_repro.adapters.secondary.env_adapter import LocalEnvironmentAdapter
 from nb_repro.adapters.secondary.fs_adapter import FsAdapter
+from nb_repro.adapters.secondary.ipython_cell_transformer import IPythonCellTransformer
 from nb_repro.adapters.secondary.kernel_adapter import JupyterKernelAdapter
+from nb_repro.adapters.secondary.manifest_text_reader import UTF8ManifestTextReader
 from nb_repro.adapters.secondary.pypi_adapter import PyPIRegistryAdapter
 from nb_repro.application.orchestrator import ReproducibilityOrchestrator
 from nb_repro.domain.models import ExecutionStatus, RuntimeConfig
@@ -29,6 +31,8 @@ def build_use_case() -> ReproducibilityUseCase:
         env_port=LocalEnvironmentAdapter(),
         kernel_port=JupyterKernelAdapter(),
         registry_port=PyPIRegistryAdapter(),
+        cell_transformer=IPythonCellTransformer(),
+        manifest_text_reader=UTF8ManifestTextReader(),
     )
 
 
@@ -53,6 +57,11 @@ def create_app(
             "--output-dir",
             "-o",
             help="Carpeta de salida donde se escribirá el reporte JSON.",
+        ),
+        project_root: Path | None = typer.Option(
+            None,
+            "--project-root",
+            help="Raíz explícita del proyecto cuando no existe una frontera .git.",
         ),
         yes: bool = typer.Option(
             False,
@@ -172,6 +181,7 @@ def create_app(
                     config=config,
                     safety_confirmed=safety_confirmed,
                     output_dir=str(output_dir),
+                    **({"project_root": str(project_root)} if project_root is not None else {}),
                 )
                 typer.echo(
                     f"Lote procesado: {batch.matched_documents}/{batch.total_documents} coincidentes | "
@@ -188,6 +198,7 @@ def create_app(
                 config=config,
                 safety_confirmed=safety_confirmed,
                 output_dir=str(output_dir),
+                **({"project_root": str(project_root)} if project_root is not None else {}),
             )
         except KeyboardInterrupt as exc:
             typer.echo("\nEjecución interrumpida por señal SIGINT.", err=True)

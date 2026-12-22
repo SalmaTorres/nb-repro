@@ -3,44 +3,43 @@
 from __future__ import annotations
 
 import inspect
-import tempfile
 import time
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from packaging.utils import canonicalize_name
-
-from nb_repro.domain.comparator import ComparisonResult, compare_notebooks
-from nb_repro.domain.dependency_manager import (
-    evaluate_module_origin,
-    is_module_provided_by_wheel,
-    select_compatible_wheel,
+from nb_repro.application.dependency_resolution import DependencyResolutionService
+from nb_repro.application.manifest_constraint_resolver import (
+    ExplicitProjectRootStatus,
+    ManifestConstraintResolver,
+    ManifestSearchResult,
 )
+from nb_repro.application.notebook_cycle import NotebookCycleExecutor
+
+from nb_repro.domain.comparator import ComparisonResult
 from nb_repro.domain.exception_classifier import (
     ClassifiedFailure,
     classify_error_output,
     classify_first_failed_cell,
 )
 from nb_repro.domain.interpreter_selector import (
+    CellTransformer,
     ValidationResult,
     select_compatible_interpreter,
     validate_notebook,
 )
+from nb_repro.domain.manifest_parser import ManifestTextReader
 from nb_repro.domain.models import (
     BatchReport,
     CellResult,
-    CodeCell,
     CycleRecord,
     DocumentReport,
     ExecutionStatus,
     Inconsistency,
     InconsistencyCategory,
-    InvalidRegistryMetadataError,
     KernelExecutionError,
     NotebookDoc,
     NotebookReadError,
-    RegistryLookupError,
     ResolutionStatus,
     RuntimeConfig,
     SkipReason,
@@ -52,6 +51,7 @@ from nb_repro.domain.ports import (
     KernelPort,
     PackageRegistryPort,
 )
+
 
 def _utc_now_iso() -> str:
     return datetime.now(UTC).isoformat()
@@ -151,11 +151,24 @@ class ReproducibilityOrchestrator:
         env_port: EnvironmentPort,
         kernel_port: KernelPort,
         registry_port: PackageRegistryPort | None = None,
+        *,
+        cell_transformer: CellTransformer,
+        manifest_text_reader: ManifestTextReader,
     ) -> None:
         self._fs_port = fs_port
         self._env_port = env_port
         self._kernel_port = kernel_port
+        self._cell_transformer = cell_transformer
+        self._notebook_cycle_executor = NotebookCycleExecutor(kernel_port)
         self._registry_port = registry_port
+        self._manifest_constraint_resolver = ManifestConstraintResolver(env_port, manifest_text_reader)
+        self._dependency_resolution_service = (
+            DependencyResolutionService(
+                fs_port, env_port, registry_port, self._manifest_constraint_resolver
+            )
+            if registry_port is not None
+            else None
+        )
 
     def _emit_report(
         self,
@@ -176,12 +189,15 @@ class ReproducibilityOrchestrator:
                 available_interpreters=candidates,
                 host_version=host_version,
                 allow_host_fallback=False,
+                cell_transformer=self._cell_transformer,
             )
             if validation.selected_executable is not None:
                 return validation, validation.selected_executable
             return validation, None
 
-        validation = validate_notebook(doc, host_version=host_version)
+        validation = validate_notebook(
+            doc, host_version=host_version, cell_transformer=self._cell_transformer
+        )
         interpreters = self._env_port.discover_python_interpreters(
             validation.detected_python_version
         )
@@ -205,391 +221,52 @@ class ReproducibilityOrchestrator:
             python_executable=python_executable,
         )
 
-    def _get_stdlib_modules(self, python_exe: str) -> frozenset[str] | None:
-        getter = getattr(self._env_port, "get_stdlib_modules", None)
-        if callable(getter):
-            return getter(python_exe)
-        return None
-
-    def _has_local_module(self, workdir: str, module_name: str) -> bool:
-        checker = getattr(self._fs_port, "has_local_module", None)
-        if callable(checker):
-            return bool(checker(workdir, module_name))
-        return False
-
-    def _get_installed_packages(self, python_exe: str) -> dict[str, str] | None:
-        getter = getattr(self._env_port, "get_installed_packages", None)
-        if callable(getter):
-            packages = getter(python_exe)
-            return dict(packages) if packages is not None else None
-        return None
-
-    def _get_python_version(
-        self, python_exe: str
-    ) -> tuple[int, int, int] | None:
-        getter = getattr(self._env_port, "get_python_version", None)
-        if callable(getter):
-            return getter(python_exe)
-        return None
-
-    def _get_wheel_tags(self, python_exe: str) -> tuple[str, ...] | None:
-        getter = getattr(self._env_port, "get_wheel_tags", None)
-        if callable(getter):
-            tags = getter(python_exe)
-            return tuple(tags) if tags is not None else None
-        return None
-
     def _attempt_dependency_treatment(
         self,
         failure: ClassifiedFailure,
         *,
         cycle_number: int,
         workdir: str,
+        notebook_path: str,
         venv_python: str,
         config: RuntimeConfig,
         attempted_modules: set[str],
         temp_dirs: list[str],
+        project_root: str | None = None,
+        manifest_search_result: ManifestSearchResult | None = None,
     ) -> tuple[bool, Inconsistency, str | None]:
-        """Attempt to resolve a missing dependency inside the isolated venv.
-
-        Returns (installed_successfully, inconsistency_record, installed_spec_or_none).
-        """
-        assert self._registry_port is not None
+        """Coordinate one dependency attempt with the resolution service."""
         top_module = failure.top_module or ""
-        missing_module = failure.missing_module or top_module
-
         if top_module in attempted_modules:
-            return (
-                False,
-                failure.to_inconsistency(
-                    cycle_number=cycle_number,
-                    resolution_status=ResolutionStatus.UNRESOLVED,
-                    detail=f"Repeated dependency failure for module {top_module!r}; skipping retry.",
-                    extra_evidence={"decision": "skipped_repeated_attempt"},
-                ),
-                None,
+            inconsistency = failure.to_inconsistency(
+                cycle_number=cycle_number,
+                resolution_status=ResolutionStatus.UNRESOLVED,
+                detail=f"Repeated dependency failure for module {top_module!r}; skipping retry.",
+                extra_evidence={"decision": "skipped_repeated_attempt"},
             )
+            return False, inconsistency, None
         attempted_modules.add(top_module)
 
-        stdlib_modules = self._get_stdlib_modules(venv_python)
-        if stdlib_modules is None:
-            return (
-                False,
-                failure.to_inconsistency(
-                    cycle_number=cycle_number,
-                    resolution_status=ResolutionStatus.UNRESOLVED,
-                    detail="Could not query standard-library modules from the target interpreter.",
-                    extra_evidence={"decision": "target_stdlib_query_unavailable"},
-                ),
-                None,
-            )
-        target_py_ver = self._get_python_version(venv_python)
-        has_local = self._has_local_module(workdir, missing_module)
-        origin = evaluate_module_origin(
-            top_module,
-            stdlib_modules=stdlib_modules,
-            has_local_module=has_local,
+        assert self._dependency_resolution_service is not None
+        result = self._dependency_resolution_service.resolve_and_install(
+            top_module=top_module,
+            missing_module=failure.missing_module or top_module,
             optional_package_hint=failure.optional_package_hint,
-            target_python_version=target_py_ver,
-        )
-
-        if not origin.is_external_candidate:
-            status = (
-                ResolutionStatus.AMBIGUOUS
-                if origin.is_ambiguous
-                else (
-                    ResolutionStatus.SKIPPED
-                    if origin.reason == "standard_library_module"
-                    else ResolutionStatus.UNRESOLVED
-                )
-            )
-            return (
-                False,
-                failure.to_inconsistency(
-                    cycle_number=cycle_number,
-                    resolution_status=status,
-                    detail=f"Dependency rejected ({origin.reason}) for module {top_module!r}.",
-                    extra_evidence={
-                        "decision": origin.reason,
-                        "candidate_packages": list(origin.candidate_packages),
-                    },
-                ),
-                None,
-            )
-
-        if len(origin.candidate_packages) != 1:
-            return (
-                False,
-                failure.to_inconsistency(
-                    cycle_number=cycle_number,
-                    resolution_status=ResolutionStatus.AMBIGUOUS,
-                    detail=f"Ambiguous package candidates for module {top_module!r}.",
-                    extra_evidence={
-                        "decision": "ambiguous_candidates",
-                        "candidate_packages": list(origin.candidate_packages),
-                    },
-                ),
-                None,
-            )
-
-        pkg_name = origin.candidate_packages[0]
-        installed_pkgs = self._get_installed_packages(venv_python)
-        if installed_pkgs is None:
-            return (
-                False,
-                failure.to_inconsistency(
-                    cycle_number=cycle_number,
-                    resolution_status=ResolutionStatus.UNRESOLVED,
-                    detail="Could not query installed packages from the target interpreter.",
-                    extra_evidence={"decision": "target_installed_packages_query_unavailable"},
-                ),
-                None,
-            )
-        if canonicalize_name(pkg_name) in installed_pkgs:
-            return (
-                False,
-                failure.to_inconsistency(
-                    cycle_number=cycle_number,
-                    resolution_status=ResolutionStatus.UNRESOLVED,
-                    detail=(
-                        f"Package {pkg_name!r} is already installed "
-                        f"({installed_pkgs[canonicalize_name(pkg_name)]}); skipping reinstall."
-                    ),
-                    extra_evidence={
-                        "decision": "already_installed_import_failed",
-                        "package_name": pkg_name,
-                        "installed_version": installed_pkgs[canonicalize_name(pkg_name)],
-                    },
-                ),
-                None,
-            )
-
-        try:
-            metadata = self._registry_port.get_package_metadata(
-                pkg_name,
-                network_timeout=config.network_timeout,
-            )
-        except InvalidRegistryMetadataError as exc:
-            return (
-                False,
-                failure.to_inconsistency(
-                    cycle_number=cycle_number,
-                    resolution_status=ResolutionStatus.UNRESOLVED,
-                    detail=f"Invalid PyPI metadata for {pkg_name!r}: {exc}",
-                    extra_evidence={
-                        "decision": "invalid_or_insufficient_metadata",
-                        "package_name": pkg_name,
-                        "error": str(exc),
-                    },
-                ),
-                None,
-            )
-        except RegistryLookupError as exc:
-            return (
-                False,
-                failure.to_inconsistency(
-                    cycle_number=cycle_number,
-                    resolution_status=ResolutionStatus.UNRESOLVED,
-                    detail=f"PyPI lookup failed for {pkg_name!r}: {exc}",
-                    extra_evidence={
-                        "decision": "registry_lookup_error",
-                        "package_name": pkg_name,
-                        "error": str(exc),
-                    },
-                ),
-                None,
-            )
-
-        if not metadata:
-            return (
-                False,
-                failure.to_inconsistency(
-                    cycle_number=cycle_number,
-                    resolution_status=ResolutionStatus.UNRESOLVED,
-                    detail=f"Package {pkg_name!r} was not found on PyPI.",
-                    extra_evidence={
-                        "decision": "package_not_found",
-                        "package_name": pkg_name,
-                        "mapping_source": origin.mapping_source,
-                    },
-                ),
-                None,
-            )
-
-        supported_tags = self._get_wheel_tags(venv_python)
-        unavailable_queries = []
-        if target_py_ver is None:
-            unavailable_queries.append("python_version")
-        if supported_tags is None:
-            unavailable_queries.append("wheel_tags")
-        if unavailable_queries:
-            return (
-                False,
-                failure.to_inconsistency(
-                    cycle_number=cycle_number,
-                    resolution_status=ResolutionStatus.UNRESOLVED,
-                    detail=(
-                        "Cannot select a wheel because target-interpreter queries failed: "
-                        + ", ".join(unavailable_queries)
-                        + "."
-                    ),
-                    extra_evidence={
-                        "decision": "target_compatibility_query_unavailable",
-                        "unavailable_queries": unavailable_queries,
-                    },
-                ),
-                None,
-            )
-        selection = select_compatible_wheel(
-            metadata,
-            package_name=pkg_name,
-            target_python_version=target_py_ver,
-            supported_tags=supported_tags,
-        )
-        if selection.selected is None:
-            reason_details = {
-                "incompatible_python_version": "all usable wheels require a different Python version",
-                "no_compatible_wheel": "no wheel matches the target interpreter's compatibility tags",
-                "source_distribution_only": "only source distributions are available; source builds are disabled",
-                "release_without_usable_files": "the published releases contain no usable files",
-                "invalid_or_insufficient_metadata": "the release metadata is incomplete or invalid",
-                "invalid_metadata": "the registry release metadata is invalid",
-                "no_releases_found": "the package has no releases with files",
-            }
-            return (
-                False,
-                failure.to_inconsistency(
-                    cycle_number=cycle_number,
-                    resolution_status=ResolutionStatus.UNRESOLVED,
-                    detail=(
-                        f"Cannot install {pkg_name!r}: "
-                        f"{reason_details.get(selection.reason, selection.reason)} "
-                        f"(Python "
-                        f"{target_py_ver[0]}.{target_py_ver[1]}.{target_py_ver[2]} "
-                        f"; {selection.reason})."
-                    ),
-                    extra_evidence={
-                        "decision": selection.reason,
-                        "package_name": pkg_name,
-                        "evaluated_releases": selection.evaluated_releases,
-                        "evaluated_files": selection.evaluated_files,
-                    },
-                ),
-                None,
-            )
-
-        wheel_cand = selection.selected
-        dl_dir = tempfile.mkdtemp(prefix="nb_repro_whl_")
-        temp_dirs.append(dl_dir)
-        wheel_dest = str(Path(dl_dir) / wheel_cand.filename)
-
-        try:
-            wheel_path = self._registry_port.download_wheel(
-                wheel_cand.url,
-                wheel_dest,
-                expected_sha256=wheel_cand.sha256,
-                network_timeout=config.network_timeout,
-            )
-            provided_modules = self._registry_port.inspect_wheel_modules(wheel_path)
-        except RegistryLookupError as exc:
-            return (
-                False,
-                failure.to_inconsistency(
-                    cycle_number=cycle_number,
-                    resolution_status=ResolutionStatus.UNRESOLVED,
-                    detail=f"Wheel download/verification failed for {wheel_cand.filename}: {exc}",
-                    extra_evidence={
-                        "decision": "wheel_download_or_hash_error",
-                        "package_name": wheel_cand.package_name,
-                        "selected_version": wheel_cand.version,
-                        "wheel_filename": wheel_cand.filename,
-                        "wheel_sha256": wheel_cand.sha256,
-                    },
-                ),
-                None,
-            )
-
-        if not is_module_provided_by_wheel(origin, provided_modules):
-            return (
-                False,
-                failure.to_inconsistency(
-                    cycle_number=cycle_number,
-                    resolution_status=ResolutionStatus.UNRESOLVED,
-                    detail=(
-                        f"Wheel {wheel_cand.filename} does not provide module {top_module!r} "
-                        f"in its RECORD/top_level metadata."
-                    ),
-                    extra_evidence={
-                        "decision": "wheel_record_module_mismatch",
-                        "package_name": wheel_cand.package_name,
-                        "selected_version": wheel_cand.version,
-                        "wheel_filename": wheel_cand.filename,
-                        "provided_modules": sorted(provided_modules),
-                    },
-                ),
-                None,
-            )
-
-        installer = getattr(self._env_port, "install_wheel_package", None)
-        if not callable(installer):
-            return (
-                False,
-                failure.to_inconsistency(
-                    cycle_number=cycle_number,
-                    resolution_status=ResolutionStatus.UNRESOLVED,
-                    detail="EnvironmentPort does not support wheel installation.",
-                    extra_evidence={"decision": "missing_installer"},
-                ),
-                None,
-            )
-
-        installed_ok, install_err = installer(
-            venv_python,
-            wheel_path,
+            workdir=workdir,
+            notebook_path=notebook_path,
+            venv_python=venv_python,
             network_timeout=config.network_timeout,
+            temp_dirs=temp_dirs,
+            project_root=project_root,
+            manifest_search_result=manifest_search_result,
         )
-        if not installed_ok:
-            return (
-                False,
-                failure.to_inconsistency(
-                    cycle_number=cycle_number,
-                    resolution_status=ResolutionStatus.UNRESOLVED,
-                    detail=f"pip failed installing {wheel_cand.filename}: {install_err}",
-                    extra_evidence={
-                        "decision": "pip_install_failed",
-                        "package_name": wheel_cand.package_name,
-                        "selected_version": wheel_cand.version,
-                        "wheel_filename": wheel_cand.filename,
-                        "wheel_sha256": wheel_cand.sha256,
-                        "pip_error": install_err,
-                    },
-                ),
-                None,
-            )
-
-        installed_spec = f"{wheel_cand.package_name}=={wheel_cand.version}"
-        return (
-            True,
-            failure.to_inconsistency(
-                cycle_number=cycle_number,
-                resolution_status=ResolutionStatus.DETECTED,
-                detail=(
-                    f"Installed {installed_spec} into isolated venv; "
-                    "awaiting notebook re-execution to verify the dependency."
-                ),
-                extra_evidence={
-                    "decision": "installed_verified_wheel",
-                    "package_name": wheel_cand.package_name,
-                    "selected_version": wheel_cand.version,
-                    "wheel_filename": wheel_cand.filename,
-                    "wheel_sha256": wheel_cand.sha256,
-                    "requires_python": wheel_cand.requires_python,
-                    "mapping_source": origin.mapping_source,
-                    "provided_modules": sorted(provided_modules),
-                },
-            ),
-            installed_spec,
+        inconsistency = failure.to_inconsistency(
+            cycle_number=cycle_number,
+            resolution_status=result.resolution_status,
+            detail=result.detail,
+            extra_evidence=result.evidence,
         )
+        return result.installed, inconsistency, result.installed_spec
 
     def verify_notebook(
         self,
@@ -598,8 +275,17 @@ class ReproducibilityOrchestrator:
         safety_confirmed: bool = False,
         output_dir: str | None = None,
         report_filename: str = "report.json",
+        project_root: str | None = None,
     ) -> DocumentReport:
         """Execute the reproducibility verification and Increment 2 dependency state machine."""
+        manifest_search_result = None
+        if project_root is not None:
+            manifest_search_result = self._manifest_constraint_resolver.find_project_manifest_root(
+                notebook_path, project_root
+            )
+            validation = manifest_search_result.explicit_root_validation
+            if validation is not None and validation.status is ExplicitProjectRootStatus.INVALID:
+                raise ValueError(validation.detail)
         doc_started_at = _utc_now_iso()
         doc_deadline = time.monotonic() + config.doc_timeout
         source_dir = str(Path(notebook_path).parent)
@@ -773,57 +459,14 @@ class ReproducibilityOrchestrator:
                 should_retry_after_cleanup = False
 
                 try:
-                    remaining_before_start = max(0.1, doc_deadline - time.monotonic())
-                    self._kernel_port.start(
-                        python_executable=venv_python,
-                        cwd=workdir,
+                    comparison = self._notebook_cycle_executor.execute(
+                        doc=doc,
+                        venv_python=venv_python,
+                        workdir=workdir,
                         env=clean_env,
-                        startup_timeout=min(config.cell_timeout, remaining_before_start),
+                        config=config,
+                        doc_deadline=doc_deadline,
                     )
-                    executed_cells: list[CodeCell] = []
-                    cell_durations: dict[tuple[str | None, int], float] = {}
-
-                    for cell in doc.cells:
-                        remaining_doc = doc_deadline - time.monotonic()
-                        if remaining_doc <= 0:
-                            raise TimeoutError("Document execution exceeded doc_timeout.")
-                        cell_timeout = min(config.cell_timeout, remaining_doc)
-                        cell_started = time.monotonic()
-                        executed_cell = self._kernel_port.execute_cell(
-                            cell,
-                            cell_timeout=cell_timeout,
-                            max_output_bytes=config.max_output_bytes,
-                        )
-                        cell_durations[(executed_cell.id, executed_cell.index)] = (
-                            time.monotonic() - cell_started
-                        )
-                        executed_cells.append(executed_cell)
-
-                    executed_doc = NotebookDoc(
-                        path=doc.path,
-                        cells=tuple(executed_cells),
-                        metadata=doc.metadata,
-                        nbformat=doc.nbformat,
-                        nbformat_minor=doc.nbformat_minor,
-                        sha256=doc.sha256,
-                    )
-                    comparison = compare_notebooks(
-                        doc,
-                        executed_doc,
-                        rtol=config.rtol,
-                        atol=config.atol,
-                    )
-                    timed_results = tuple(
-                        replace(
-                            res,
-                            duration_seconds=cell_durations.get(
-                                (res.cell_id, res.index),
-                                res.duration_seconds,
-                            ),
-                        )
-                        for res in comparison.cell_results
-                    )
-                    comparison = replace(comparison, cell_results=timed_results)
                     last_comparison = comparison
 
                     classified_failure = (
@@ -955,10 +598,13 @@ class ReproducibilityOrchestrator:
                                     classified_failure,
                                     cycle_number=attempt,
                                     workdir=workdir,
+                                    notebook_path=notebook_path,
                                     venv_python=venv_python,
                                     config=config,
                                     attempted_modules=attempted_modules,
                                     temp_dirs=temp_dirs,
+                                    project_root=project_root,
+                                    manifest_search_result=manifest_search_result,
                                 )
                             )
                             if installed_spec is not None:
@@ -1202,6 +848,7 @@ class ReproducibilityOrchestrator:
         config: RuntimeConfig,
         safety_confirmed: bool = False,
         output_dir: str | None = None,
+        project_root: str | None = None,
     ) -> BatchReport:
         """Verify reproducibility of either a single .ipynb file or a directory of notebooks."""
         batch_started_at = _utc_now_iso()
@@ -1213,6 +860,7 @@ class ReproducibilityOrchestrator:
                 safety_confirmed=safety_confirmed,
                 output_dir=output_dir,
                 report_filename="report.json",
+                project_root=project_root,
             )
             return self._build_batch_report(
                 target_path=target_path,
@@ -1255,6 +903,7 @@ class ReproducibilityOrchestrator:
                     safety_confirmed=safety_confirmed,
                     output_dir=output_dir,
                     report_filename=report_filename,
+                    project_root=project_root,
                 )
             except Exception as exc:  # noqa: BLE001
                 doc_report = DocumentReport(

@@ -27,6 +27,7 @@ class ReproducibilityUseCase(Protocol):
         safety_confirmed: bool = False,
         output_dir: str | None = None,
         report_filename: str = "report.json",
+        project_root: str | None = None,
     ) -> DocumentReport:
         """Verify reproducibility of a single target notebook."""
         ...
@@ -37,6 +38,7 @@ class ReproducibilityUseCase(Protocol):
         config: RuntimeConfig,
         safety_confirmed: bool = False,
         output_dir: str | None = None,
+        project_root: str | None = None,
     ) -> BatchReport:
         """Verify reproducibility of a notebook file or a directory of notebooks."""
         ...
@@ -156,6 +158,10 @@ class EnvironmentPort(Protocol):
 
     def get_wheel_tags(self, python_executable: str) -> tuple[str, ...] | None:
         """Return target wheel tags, or None when the query is unavailable."""
+        ...
+
+    def get_marker_environment(self, python_executable: str) -> dict[str, str] | None:
+        """Return PEP 508 marker values queried from the target interpreter."""
         ...
 
     def get_installed_packages(self, python_executable: str) -> dict[str, str] | None:

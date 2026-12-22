@@ -485,6 +485,20 @@ print(json.dumps(sorted(names)))
             return tuple(parsed)
         return None
 
+    def get_marker_environment(self, python_executable: str) -> dict[str, str] | None:
+        """Query PEP 508 marker values only from the requested interpreter."""
+        parsed = _run_json_query(
+            python_executable,
+            "import json; from packaging.markers import default_environment; "
+            "print(json.dumps(default_environment()))",
+        )
+        if isinstance(parsed, dict) and all(
+            isinstance(key, str) and isinstance(value, str)
+            for key, value in parsed.items()
+        ):
+            return parsed
+        return None
+
     def get_installed_packages(
         self, python_executable: str
     ) -> dict[str, str] | None:
