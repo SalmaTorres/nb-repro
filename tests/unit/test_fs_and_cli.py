@@ -595,6 +595,51 @@ class TestFsAdapter:
         with pytest.raises(OSError, match="Symbolic link"):
             adapter.validate_workdir_size(str(project), 1000)
 
+    def test_broken_symlink_is_rejected_before_copy(self, tmp_path: Path) -> None:
+        adapter = FsAdapter()
+        project = tmp_path / "project"
+        project.mkdir()
+        _symlink_or_skip(project / "broken.txt", tmp_path / "missing.txt")
+        destination = tmp_path / "copy"
+
+        with pytest.raises(OSError, match="Symbolic link"):
+            adapter.validate_workdir_size(str(project), 1000)
+        with pytest.raises(OSError, match="Symbolic link"):
+            adapter.create_isolated_copy(str(project), str(destination))
+
+        assert not destination.exists()
+
+    def test_failed_copy_removes_temporary_directory(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter = FsAdapter()
+        project = tmp_path / "project"
+        project.mkdir()
+        (project / "data.txt").write_text("original", encoding="utf-8")
+        before = adapter.compute_directory_sha256(str(project))
+        temporary = tmp_path / "temporary_copy"
+        failure = OSError("simulated copy failure")
+
+        def make_temp(*, prefix: str) -> str:
+            temporary.mkdir()
+            return str(temporary)
+
+        def fail_copy(source: Path, destination: Path, **kwargs: object) -> None:
+            assert source == project
+            assert destination == temporary
+            (destination / "partial.txt").write_text("partial", encoding="utf-8")
+            raise failure
+
+        monkeypatch.setattr("nb_repro.adapters.secondary.fs_adapter.tempfile.mkdtemp", make_temp)
+        monkeypatch.setattr("nb_repro.adapters.secondary.fs_adapter.shutil.copytree", fail_copy)
+
+        with pytest.raises(OSError, match="simulated copy failure") as exc:
+            adapter.create_isolated_copy(str(project))
+
+        assert exc.value is failure
+        assert not temporary.exists()
+        assert adapter.compute_directory_sha256(str(project)) == before
+
     def test_create_isolated_copy_rejects_file_symlink(self, tmp_path: Path) -> None:
         adapter = FsAdapter()
         project = tmp_path / "project"

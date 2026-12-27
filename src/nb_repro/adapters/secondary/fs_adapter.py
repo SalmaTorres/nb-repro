@@ -309,13 +309,21 @@ class FsAdapter:
             dst = Path(dest_dir)
             dst.mkdir(parents=True, exist_ok=True)
 
-        shutil.copytree(
-            src,
-            dst,
-            ignore=_ignore_excluded,
-            dirs_exist_ok=True,
-            symlinks=False,
-        )
+        try:
+            shutil.copytree(
+                src,
+                dst,
+                ignore=_ignore_excluded,
+                dirs_exist_ok=True,
+                symlinks=False,
+            )
+        except BaseException as copy_error:
+            if dest_dir is None:
+                try:
+                    shutil.rmtree(dst)
+                except OSError as cleanup_error:
+                    copy_error.add_note(f"Could not remove temporary copy {dst}: {cleanup_error}")
+            raise
         return str(dst)
 
     def read_notebook(self, path: str) -> NotebookDoc:
