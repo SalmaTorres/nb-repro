@@ -1,6 +1,7 @@
 # Entornos virtuales
 .venv/
 .venv312/
+/.venv-py313-backup/
 venv/
 env/
 
@@ -27,6 +28,16 @@ Thumbs.db
 # Repositorios externos utilizados como datos de prueba
 /behrens22james_SPCAM_VED/
 /lvv-ri/
+
+# Repositorios experimentales recuperados
+/experiments/repositories/
+
+# Copias Windows antiguas de repositorios
+/evaluacion_experimental/repositorios/
+
+# Recursos experimentales locales
+/evaluacion_experimental/test_ipykernel_py310/
+/evaluacion_experimental/wheelhouse_py310/
 
 # Entorno virtual de Linux
 .venv-linux/

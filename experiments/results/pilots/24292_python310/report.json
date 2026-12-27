@@ -1,0 +1,46 @@
+{
+  "document_path": "C:\\proyecto-grado\\evaluacion_experimental\\repositorios\\24292_Qiskit_qiskit-tutorials\\tutorials\\circuits\\2_plotting_data_in_qiskit.ipynb",
+  "safety_confirmed": true,
+  "initial_sha256": "477aeb40ecf3b2eb941d41fd60c6b8b421e0b50748b703ef57d912b042bab171",
+  "final_sha256": "477aeb40ecf3b2eb941d41fd60c6b8b421e0b50748b703ef57d912b042bab171",
+  "final_status": "failed",
+  "skip_reason": null,
+  "total_cells": 20,
+  "matched_cells": 0,
+  "mismatched_cells": 0,
+  "failed_cells": 20,
+  "match_rate": 0.0,
+  "exact_match": false,
+  "cycles": [],
+  "notes": [
+    "Isolated environment provisioning failed: ipykernel_install_network_error: pip could not install ipykernel in the selected interpreter. Requires-Python and dependencies are evaluated by that interpreter's pip resolver; source distributions are disabled. Original pip output: offline: ERROR: Could not find a version that satisfies the requirement ipykernel (from versions: none)\nERROR: No matching distribution found for ipykernel | online: online pip install timed out",
+    "Execution failed or timed out across all cycles."
+  ],
+  "started_at": "2026-12-25T21:45:31.583652+00:00",
+  "finished_at": "2026-12-25T21:47:45.550129+00:00",
+  "inconsistencies": [
+    {
+      "category": "unknown",
+      "manifestation": "EnvironmentProvisioningError",
+      "evidence": {},
+      "resolution_status": "unresolved",
+      "cell_id": null,
+      "cell_index": null,
+      "cycle_number": null,
+      "detail": "ipykernel_install_network_error: pip could not install ipykernel in the selected interpreter. Requires-Python and dependencies are evaluated by that interpreter's pip resolver; source distributions are disabled. Original pip output: offline: ERROR: Could not find a version that satisfies the requirement ipykernel (from versions: none)\nERROR: No matching distribution found for ipykernel | online: online pip install timed out"
+    }
+  ],
+  "effective_config": {
+    "cell_timeout": 60.0,
+    "doc_timeout": 300.0,
+    "max_retries": 5,
+    "network_timeout": 15.0,
+    "max_workdir_bytes": 524288000,
+    "max_output_bytes": 10485760,
+    "delete_retries": 3,
+    "rtol": 1e-05,
+    "atol": 1e-08
+  },
+  "installed_dependencies": [],
+  "notebook_sha256": "2ac89ab7af5045c4e57473dac03b3c60a2244bb68ab023c0f281b9168ce0f766"
+}

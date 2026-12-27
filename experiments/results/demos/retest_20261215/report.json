@@ -1,0 +1,33 @@
+{
+  "document_path": "behrens22james_SPCAM_VED/notebooks/stephans-devlog/5.3-Testing-cut-off-networks.ipynb",
+  "safety_confirmed": true,
+  "initial_sha256": "1b097b405c6e5694638f76a9288f0e4aefd39d0a4c01795b9b365bd50ffcbb08",
+  "final_sha256": "1b097b405c6e5694638f76a9288f0e4aefd39d0a4c01795b9b365bd50ffcbb08",
+  "final_status": "skipped",
+  "skip_reason": "incompatible_python_version",
+  "total_cells": 20,
+  "matched_cells": 0,
+  "mismatched_cells": 0,
+  "failed_cells": 0,
+  "match_rate": 0.0,
+  "exact_match": false,
+  "cycles": [],
+  "notes": [
+    "Notebook requires Python 3.6; interpreter is 3.12.3."
+  ],
+  "started_at": "2026-12-15T21:21:04.091603+00:00",
+  "finished_at": "2026-12-15T21:21:11.296723+00:00",
+  "inconsistencies": [],
+  "effective_config": {
+    "cell_timeout": 30.0,
+    "doc_timeout": 120.0,
+    "max_retries": 2,
+    "network_timeout": 15.0,
+    "max_workdir_bytes": 524288000,
+    "max_output_bytes": 10485760,
+    "delete_retries": 3,
+    "rtol": 1e-05,
+    "atol": 1e-08
+  },
+  "installed_dependencies": []
+}
