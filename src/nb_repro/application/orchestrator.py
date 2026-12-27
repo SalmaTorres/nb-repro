@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import inspect
 import time
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -209,16 +208,10 @@ class ReproducibilityOrchestrator:
         python_executable: str | None,
         network_timeout: float,
     ) -> str:
-        sig = inspect.signature(self._env_port.create_isolated_venv)
-        if "network_timeout" in sig.parameters:
-            return self._env_port.create_isolated_venv(
-                venv_dir,
-                python_executable=python_executable,
-                network_timeout=network_timeout,
-            )
         return self._env_port.create_isolated_venv(
             venv_dir,
             python_executable=python_executable,
+            network_timeout=network_timeout,
         )
 
     def _attempt_dependency_treatment(

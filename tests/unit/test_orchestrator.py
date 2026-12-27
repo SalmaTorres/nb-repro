@@ -102,9 +102,6 @@ class FakeFileSystemPort:
             return entry
         return self.doc
 
-    def write_notebook(self, notebook: NotebookDoc, path: str) -> None:
-        self.doc = notebook
-
     def write_report(
         self,
         report: DocumentReport,
@@ -346,6 +343,26 @@ class TestOrchestratorStateMachine:
         assert findings[3].resolution_status is ResolutionStatus.DETECTED
 
         assert [item.cell_index for item in findings] == [1, 2, 3, 4]
+
+    def test_create_venv_forwards_contract_arguments(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        fs = FakeFileSystemPort(_sample_valid_doc())
+        env = FakeEnvironmentPort(fs_port=fs)
+        calls: list[tuple[str, str | None, float]] = []
+
+        def create_venv(venv_dir: str, python_executable: str | None, network_timeout: float) -> str:
+            calls.append((venv_dir, python_executable, network_timeout))
+            return "/isolated/bin/python"
+
+        monkeypatch.setattr(env, "create_isolated_venv", create_venv)
+        orchestrator = ReproducibilityOrchestrator(
+            fs_port=fs, env_port=env, kernel_port=FakeKernelPort(),
+            cell_transformer=IPythonCellTransformer(), manifest_text_reader=UTF8ManifestTextReader(),
+        )
+
+        result = orchestrator._create_venv("/isolated", "/target/python", 3.5)
+
+        assert result == "/isolated/bin/python"
+        assert calls == [("/isolated", "/target/python", 3.5)]
 
     def test_nominal_flow_matches_creates_copy_venv_and_cleans_up(self) -> None:
         doc = _sample_valid_doc()

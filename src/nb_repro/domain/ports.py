@@ -87,10 +87,6 @@ class FileSystemPort(Protocol):
         """Read an .ipynb file and convert it into an immutable domain NotebookDoc."""
         ...
 
-    def write_notebook(self, notebook: NotebookDoc, path: str) -> None:
-        """Serialize a domain NotebookDoc to an .ipynb file."""
-        ...
-
     def write_report(
         self,
         report: DocumentReport,

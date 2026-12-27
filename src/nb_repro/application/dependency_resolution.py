@@ -75,32 +75,6 @@ class DependencyResolutionService:
             evidence={"decision": decision, **(evidence or {})},
         )
 
-    def _get_stdlib_modules(self, python_exe: str) -> frozenset[str] | None:
-        getter = getattr(self._env_port, "get_stdlib_modules", None)
-        return getter(python_exe) if callable(getter) else None
-
-    def _get_python_version(self, python_exe: str) -> tuple[int, int, int] | None:
-        getter = getattr(self._env_port, "get_python_version", None)
-        return getter(python_exe) if callable(getter) else None
-
-    def _get_installed_packages(self, python_exe: str) -> dict[str, str] | None:
-        getter = getattr(self._env_port, "get_installed_packages", None)
-        if not callable(getter):
-            return None
-        packages = getter(python_exe)
-        return dict(packages) if packages is not None else None
-
-    def _get_wheel_tags(self, python_exe: str) -> tuple[str, ...] | None:
-        getter = getattr(self._env_port, "get_wheel_tags", None)
-        if not callable(getter):
-            return None
-        tags = getter(python_exe)
-        return tuple(tags) if tags is not None else None
-
-    def _has_local_module(self, workdir: str, module_name: str) -> bool:
-        checker = getattr(self._fs_port, "has_local_module", None)
-        return bool(checker(workdir, module_name)) if callable(checker) else False
-
     def resolve_and_install(
         self,
         *,
@@ -116,7 +90,7 @@ class DependencyResolutionService:
         manifest_search_result: ManifestSearchResult | None = None,
     ) -> DependencyResolutionResult:
         """Resolve and install a mapped package without controlling notebook retries."""
-        stdlib_modules = self._get_stdlib_modules(venv_python)
+        stdlib_modules = self._env_port.get_stdlib_modules(venv_python)
         if stdlib_modules is None:
             return self._result(
                 ResolutionStatus.UNRESOLVED,
@@ -124,8 +98,8 @@ class DependencyResolutionService:
                 "Could not query standard-library modules from the target interpreter.",
             )
 
-        target_py_ver = self._get_python_version(venv_python)
-        local_in_workdir = self._has_local_module(workdir, missing_module)
+        target_py_ver = self._env_port.get_python_version(venv_python)
+        local_in_workdir = self._fs_port.has_local_module(workdir, missing_module)
         search = manifest_search_result
         if not local_in_workdir and search is None:
             search = self._manifest_constraint_resolver.find_project_manifest_root(
@@ -135,7 +109,7 @@ class DependencyResolutionService:
             not local_in_workdir
             and search is not None
             and search.root is not None
-            and self._has_local_module(str(search.root), missing_module)
+            and self._fs_port.has_local_module(str(search.root), missing_module)
         )
         origin = evaluate_module_origin(
             top_module,
@@ -178,7 +152,7 @@ class DependencyResolutionService:
             )
 
         package_name = origin.candidate_packages[0]
-        installed_pkgs = self._get_installed_packages(venv_python)
+        installed_pkgs = self._env_port.get_installed_packages(venv_python)
         if installed_pkgs is None:
             return self._result(
                 ResolutionStatus.UNRESOLVED,
@@ -249,7 +223,7 @@ class DependencyResolutionService:
                 },
             )
 
-        supported_tags = self._get_wheel_tags(venv_python)
+        supported_tags = self._env_port.get_wheel_tags(venv_python)
         unavailable_queries = []
         if target_py_ver is None:
             unavailable_queries.append("python_version")

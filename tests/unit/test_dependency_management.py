@@ -641,19 +641,12 @@ class TestDependencyMappingAndWheelSelection:
         assert result.reason == reason
 
 
-def test_dependency_service_does_not_fall_back_to_host_query_results(tmp_path: Path) -> None:
-    class HostOnlyEnvironment:
-        def __init__(self) -> None:
-            self.install_calls = []
-
-        def get_host_python_version(self) -> tuple[int, int, int]:
-            return (3, 12, 1)
-
-        def install_wheel_package(self, *args, **kwargs):
-            self.install_calls.append((args, kwargs))
-            return True, ""
-
-    env = HostOnlyEnvironment()
+def test_dependency_service_does_not_fall_back_to_host_query_results(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _MockEnv()
+    for query in ("get_stdlib_modules", "get_python_version", "get_installed_packages", "get_wheel_tags"):
+        monkeypatch.setattr(env, query, lambda _python: None)
     registry = _MockRegistry()
     service = DependencyResolutionService(
         _MockFS(_sample_doc()), env, registry, ManifestConstraintResolver(env, UTF8ManifestTextReader())
@@ -663,13 +656,13 @@ def test_dependency_service_does_not_fall_back_to_host_query_results(tmp_path: P
         workdir=str(tmp_path), notebook_path=str(tmp_path / "nb.ipynb"),
         venv_python="target-python", network_timeout=1, temp_dirs=[],
     )
-    assert env.get_host_python_version() == (3, 12, 1)
+
+    assert env.get_host_python_version() == (3, 12, 0)
     assert result.decision == "target_stdlib_query_unavailable"
     assert not result.installed
     assert registry.queried_packages == []
     assert registry.download_calls == []
     assert env.install_calls == []
-
 
 def test_successful_pypi_response_without_releases_is_invalid_metadata(
     monkeypatch: pytest.MonkeyPatch,
@@ -723,9 +716,6 @@ class _MockFS:
 
     def read_notebook(self, path: str) -> NotebookDoc:
         return self.doc
-
-    def write_notebook(self, notebook: NotebookDoc, path: str) -> None:
-        pass
 
     def write_report(self, report: DocumentReport, output_dir: str, filename: str = "report.json") -> str:
         self.reports.append(report)

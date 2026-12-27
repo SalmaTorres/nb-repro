@@ -18,7 +18,6 @@ from nb_repro.domain.models import (
     BatchReport,
     CellOutput,
     CellResult,
-    CodeCell,
     CycleRecord,
     DocumentReport,
     ExecutionStatus,
@@ -153,7 +152,7 @@ class TestFsAdapter:
         assert attempts["count"] == 2
         assert not target.exists()
 
-    def test_read_and_write_valid_notebook_strips_nbformat_types(self, tmp_path: Path) -> None:
+    def test_read_valid_notebook_strips_nbformat_types(self, tmp_path: Path) -> None:
         adapter = FsAdapter()
         nb_path = tmp_path / "valid.ipynb"
 
@@ -191,28 +190,8 @@ class TestFsAdapter:
         assert not isinstance(doc.language_info, nbformat.NotebookNode)
         assert not isinstance(doc.cells[0].outputs[1].data, nbformat.NotebookNode)
 
-        out_path = tmp_path / "written.ipynb"
-        adapter.write_notebook(
-            NotebookDoc(
-                cells=(
-                    CodeCell(
-                        id="cell-1",
-                        index=0,
-                        source="print('hi')\n2 + 2",
-                        execution_count=1,
-                        outputs=(
-                            CellOutput(output_type="stream", name="stdout", text="hi\n"),
-                            CellOutput(output_type="execute_result", data={"text/plain": "4"}),
-                        ),
-                    ),
-                ),
-                metadata={"language_info": {"name": "python", "version": "3.12.0"}},
-            ),
-            str(out_path),
-        )
-        reloaded = adapter.read_notebook(str(out_path))
-        assert reloaded.cells[0].source == "print('hi')\n2 + 2"
-        assert reloaded.cells[0].outputs[0].text == "hi\n"
+        assert doc.cells[0].source == "print('hi')\n2 + 2"
+        assert doc.cells[0].outputs[0].text == "hi\n"
 
     @pytest.mark.parametrize(
         "content",
@@ -340,12 +319,11 @@ class TestFsAdapter:
         assert doc.cells[0].id == "v1-cell"
         assert doc.cells[0].source == "v = 1"
 
-    def test_lossless_roundtrip_preserves_code_markdown_raw_metadata_outputs_and_counts(
+    def test_read_notebook_preserves_code_markdown_raw_metadata_outputs_and_counts(
         self, tmp_path: Path
     ) -> None:
         adapter = FsAdapter()
-        nb_path = tmp_path / "full_roundtrip.ipynb"
-        out_path = tmp_path / "full_written.ipynb"
+        nb_path = tmp_path / "full_read.ipynb"
 
         nb = nbformat.v4.new_notebook(
             cells=[
@@ -386,11 +364,16 @@ class TestFsAdapter:
         doc = adapter.read_notebook(str(nb_path))
         assert len(doc.cells) == 1
         assert len(doc.all_cells) == 3
-        adapter.write_notebook(doc, str(out_path))
-
-        orig_json = json.loads(nb_path.read_text(encoding="utf-8"))
-        written_json = json.loads(out_path.read_text(encoding="utf-8"))
-        assert written_json == orig_json
+        assert [cell.cell_type for cell in doc.all_cells] == ["markdown", "raw", "code"]
+        assert doc.all_cells[0].source == "# Analysis\nDetails"
+        assert doc.all_cells[1].source == "raw-latex-content"
+        assert doc.all_cells[2].metadata["tags"] == ("calc",)
+        assert doc.cells[0].source == "a = 21\na * 2"
+        assert doc.cells[0].execution_count == 7
+        assert doc.cells[0].outputs[0].text == "ok\n"
+        assert doc.cells[0].outputs[1].data["text/plain"] == "42"
+        assert doc.cells[0].outputs[1].metadata["isolated"] is True
+        assert doc.metadata["custom_nb_flag"]["seed"] == 99
 
     def test_discover_notebooks_excludes_vcs_venv_and_output_dir(self, tmp_path: Path) -> None:
         adapter = FsAdapter()

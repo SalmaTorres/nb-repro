@@ -95,32 +95,6 @@ def _map_output(raw_output: Mapping[str, Any]) -> CellOutput:
     )
 
 
-def _output_to_dict(output: CellOutput) -> dict[str, Any]:
-    payload: dict[str, Any] = {"output_type": output.output_type}
-    if output.output_type == "stream":
-        payload["name"] = output.name or "stdout"
-        payload["text"] = output.text or ""
-    elif output.output_type in ("execute_result", "display_data"):
-        payload["data"] = _to_plain_python(output.data)
-        payload["metadata"] = _to_plain_python(output.metadata)
-        if output.output_type == "execute_result":
-            payload["execution_count"] = output.execution_count
-    elif output.output_type == "error":
-        payload["ename"] = output.ename or ""
-        payload["evalue"] = output.evalue or ""
-        payload["traceback"] = list(output.traceback)
-    else:
-        if output.name is not None:
-            payload["name"] = output.name
-        if output.text is not None:
-            payload["text"] = output.text
-        if output.data:
-            payload["data"] = _to_plain_python(output.data)
-        if output.metadata:
-            payload["metadata"] = _to_plain_python(output.metadata)
-    return payload
-
-
 def _ignore_excluded(_directory: str, names: list[str]) -> set[str]:
     return {name for name in names if name in EXCLUDED_DIRS}
 
@@ -422,36 +396,6 @@ class FsAdapter:
             nbformat_minor=int(plain_nb.get("nbformat_minor", 5)),
             sha256=sha256,
         )
-
-    def write_notebook(self, notebook: NotebookDoc, path: str) -> None:
-        """Convert domain NotebookDoc to nbformat structure preserving all cell types and metadata."""
-        target = Path(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-
-        source_cells = notebook.all_cells if notebook.all_cells else notebook.cells
-        cells_payload: list[dict[str, Any]] = []
-        for cell in source_cells:
-            cell_dict: dict[str, Any] = {
-                "cell_type": cell.cell_type,
-                "metadata": _to_plain_python(cell.metadata),
-                "source": cell.source,
-            }
-            if cell.cell_type == "code":
-                cell_dict["execution_count"] = cell.execution_count
-                cell_dict["outputs"] = [_output_to_dict(out) for out in cell.outputs]
-            if cell.id is not None:
-                cell_dict["id"] = cell.id
-            cells_payload.append(cell_dict)
-
-        nb_dict: dict[str, Any] = {
-            "cells": cells_payload,
-            "metadata": _to_plain_python(notebook.metadata),
-            "nbformat": notebook.nbformat,
-            "nbformat_minor": notebook.nbformat_minor,
-        }
-        nb_node = nbformat.from_dict(nb_dict)
-        nbformat.validate(nb_node)
-        nbformat.write(nb_node, target)
 
     def write_report(
         self,
