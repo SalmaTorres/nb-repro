@@ -7,6 +7,7 @@ import pytest
 
 from nb_repro.adapters.secondary.manifest_text_reader import UTF8ManifestTextReader
 from nb_repro.domain.manifest_parser import (
+    CondaDeclarationKind,
     ConstraintStatus,
     DependencyManifestParser,
     ManifestAnalysis,
@@ -304,21 +305,21 @@ def test_processing_issues_preserve_notes_and_sources(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("contents", "kind"),
+    ("contents", "kind", "incomplete"),
     [
-        ("[project\n", ManifestIssueKind.INVALID_TOML),
-        ("[tool.example]\n", ManifestIssueKind.INVALID_STRUCTURE),
-        ('[project]\ndependencies = "demo"\n', ManifestIssueKind.INVALID_STRUCTURE),
-        ('[project]\ndependencies = [42]\n', ManifestIssueKind.INVALID_REQUIREMENT),
+        ("[project\n", ManifestIssueKind.INVALID_TOML, True),
+        ("[tool.example]\n", ManifestIssueKind.INVALID_STRUCTURE, False),
+        ('[project]\ndependencies = "demo<2"\n', ManifestIssueKind.INVALID_STRUCTURE, True),
+        ('[project]\ndependencies = [42]\n', ManifestIssueKind.INVALID_REQUIREMENT, False),
     ],
 )
 def test_pyproject_issues_report_completion(
-    tmp_path: Path, contents: str, kind: ManifestIssueKind
+    tmp_path: Path, contents: str, kind: ManifestIssueKind, incomplete: bool
 ) -> None:
     manifest = tmp_path / "pyproject.toml"
     manifest.write_text(contents, encoding="utf-8")
     result = parser(tmp_path).parse_pyproject(manifest, read_text=UTF8ManifestTextReader())
-    assert result.incomplete is (kind is ManifestIssueKind.INVALID_TOML)
+    assert result.incomplete is incomplete
     assert result.constraints == ()
     assert len(result.issues) == 1
     assert result.issues[0].kind is kind
@@ -334,6 +335,57 @@ def test_missing_pyproject_reports_read_error(tmp_path: Path) -> None:
     assert result.issues[0].kind is ManifestIssueKind.READ_ERROR
     assert result.issues[0].source_file == str(manifest.resolve())
     assert result.issues[0].detail == result.notes[0]
+
+
+def test_environment_preserves_conda_and_parses_pip(tmp_path: Path) -> None:
+    manifest = tmp_path / "environment.yaml"
+    manifest.write_text(
+        'dependencies:\n  - python=3.12\n  - pip\n  - conda-forge::numpy=1.26\n'
+        '  - libxml2>=2\n  - pip:\n      - \'PyYAML>=6; python_version >= "3.12"\'\n'
+        '      - "requests[socks]<3"\n', encoding="utf-8",
+    )
+    result = parser(tmp_path).parse_environment(manifest, read_text=UTF8ManifestTextReader())
+    assert not result.incomplete
+    assert [(c.package_name, c.specifier) for c in result.constraints] == [("pyyaml", ">=6"), ("requests", "<3")]
+    assert result.constraints[0].marker == 'python_version >= "3.12"'
+    assert result.constraints[1].extras == ("socks",)
+    assert all(c.source_file == str(manifest.resolve()) for c in result.constraints)
+    assert [(d.raw, d.name, d.kind) for d in result.conda_declarations] == [
+        ("python=3.12", "python", CondaDeclarationKind.CONTEXT),
+        ("pip", "pip", CondaDeclarationKind.CONTEXT),
+        ("conda-forge::numpy=1.26", "numpy", CondaDeclarationKind.UNTRANSLATED),
+        ("libxml2>=2", "libxml2", CondaDeclarationKind.UNTRANSLATED),
+    ]
+    assert all(d.source_file == str(manifest.resolve()) and d.reason for d in result.conda_declarations)
+
+
+@pytest.mark.parametrize(("contents", "kind"), [
+    ("dependencies: [\n", ManifestIssueKind.INVALID_YAML),
+    ("dependencies: [2025-99-99]\n", ManifestIssueKind.INVALID_YAML),
+    ("- python\n", ManifestIssueKind.INVALID_STRUCTURE),
+    ("dependencies: wrong\n", ManifestIssueKind.INVALID_STRUCTURE),
+    ("dependencies: [{pip: wrong}]\n", ManifestIssueKind.INVALID_STRUCTURE),
+    ("dependencies: [{pip: [42]}]\n", ManifestIssueKind.INVALID_STRUCTURE),
+])
+def test_invalid_environment_is_incomplete(tmp_path: Path, contents: str, kind: ManifestIssueKind) -> None:
+    manifest = tmp_path / "environment.yml"
+    manifest.write_text(contents, encoding="utf-8")
+    result = parser(tmp_path).parse_environment(manifest, read_text=UTF8ManifestTextReader())
+    assert result.incomplete
+    assert result.issues[0].kind is kind
+    assert result.issues[0].source_file == str(manifest.resolve())
+    assert result.issues[0].detail == result.notes[0]
+
+
+def test_environment_read_error_is_incomplete(tmp_path: Path) -> None:
+    def unreadable(path: Path) -> str:
+        raise OSError("read failed")
+
+    manifest = tmp_path / "environment.yml"
+    result = parser(tmp_path).parse_environment(manifest, read_text=unreadable)
+    assert result.incomplete
+    assert result.issues[0].kind is ManifestIssueKind.READ_ERROR
+    assert result.issues[0].source_file == str(manifest.resolve())
 
 
 def test_include_limits_and_cycles_report_typed_issues(tmp_path: Path) -> None:

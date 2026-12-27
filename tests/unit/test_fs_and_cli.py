@@ -32,6 +32,24 @@ from nb_repro.domain.models import (
 from nb_repro.domain.ports import FileSystemPort
 
 
+def _symlink_or_skip(
+    link: Path,
+    target: Path,
+    *,
+    target_is_directory: bool = False,
+) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=target_is_directory)
+    except (OSError, NotImplementedError) as exc:
+        if (
+            isinstance(exc, NotImplementedError)
+            or getattr(exc, "winerror", None) == 1314
+            or isinstance(exc, PermissionError)
+        ):
+            pytest.skip(f"El sistema no permite crear enlaces simbólicos: {exc}")
+        raise
+
+
 class TestFsAdapter:
     """Verify deterministic SHA-256 manifests, exclusions, nbformat boundary, and cleanup."""
 
@@ -581,6 +599,94 @@ class TestFsAdapter:
         # Eliminar el temporal que deliberadamente no pudo limpiarse.
         for path in temporary_files:
             Path(path).unlink(missing_ok=True)
+
+    def test_validate_workdir_size_rejects_file_symlink(self, tmp_path: Path) -> None:
+        adapter = FsAdapter()
+        project = tmp_path / "project"
+        project.mkdir()
+
+        target = tmp_path / "target.txt"
+        target.write_text("external", encoding="utf-8")
+        _symlink_or_skip(project / "linked.txt", target)
+
+        with pytest.raises(OSError, match="Symbolic link"):
+            adapter.validate_workdir_size(str(project), 1000)
+
+    def test_create_isolated_copy_rejects_file_symlink(self, tmp_path: Path) -> None:
+        adapter = FsAdapter()
+        project = tmp_path / "project"
+        project.mkdir()
+
+        target = tmp_path / "target.txt"
+        target.write_text("external", encoding="utf-8")
+        _symlink_or_skip(project / "linked.txt", target)
+
+        destination = tmp_path / "copy"
+
+        with pytest.raises(OSError, match="Symbolic link"):
+            adapter.create_isolated_copy(str(project), str(destination))
+
+        assert not destination.exists()
+        assert target.read_text(encoding="utf-8") == "external"
+
+    def test_create_isolated_copy_rejects_directory_symlink(self, tmp_path: Path) -> None:
+        adapter = FsAdapter()
+        project = tmp_path / "project"
+        project.mkdir()
+
+        target = tmp_path / "external"
+        target.mkdir()
+        (target / "data.txt").write_text("external", encoding="utf-8")
+        _symlink_or_skip(
+            project / "linked_dir",
+            target,
+            target_is_directory=True,
+        )
+
+        with pytest.raises(OSError, match="Symbolic link"):
+            adapter.create_isolated_copy(str(project))
+
+    def test_isolated_copy_ignores_symlinks_inside_excluded_dirs(
+        self, tmp_path: Path
+    ) -> None:
+        adapter = FsAdapter()
+        project = tmp_path / "project"
+        project.mkdir()
+
+        target = tmp_path / "external.txt"
+        target.write_text("external", encoding="utf-8")
+
+        venv = project / ".venv"
+        venv.mkdir()
+        _symlink_or_skip(venv / "linked.txt", target)
+
+        isolated = Path(adapter.create_isolated_copy(str(project)))
+
+        try:
+            assert isolated.is_dir()
+            assert not (isolated / ".venv").exists()
+        finally:
+            assert adapter.cleanup_temp_dir(str(isolated), delete_retries=2)
+
+    def test_validate_workdir_size_rejects_directory_symlink(
+        self, tmp_path: Path
+    ) -> None:
+        adapter = FsAdapter()
+        project = tmp_path / "project"
+        project.mkdir()
+
+        target = tmp_path / "external"
+        target.mkdir()
+        (target / "data.txt").write_text("external", encoding="utf-8")
+
+        _symlink_or_skip(
+            project / "linked_dir",
+            target,
+            target_is_directory=True,
+        )
+
+        with pytest.raises(OSError, match="Symbolic link"):
+            adapter.validate_workdir_size(str(project), 1000)
 
 
 class TestCliPrimaryAdapter:

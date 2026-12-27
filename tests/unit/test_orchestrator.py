@@ -36,6 +36,11 @@ from nb_repro.application.orchestrator import (
     ReproducibilityOrchestrator,
     _extract_cycle_inconsistencies,
 )
+from nb_repro.application.manifest_constraint_resolver import (
+    ManifestConstraintResolver,
+    ManifestSearchResult,
+    ManifestSearchStatus,
+)
 
 
 class FakeFileSystemPort:
@@ -372,6 +377,55 @@ class TestOrchestratorStateMachine:
         assert fs.active_temp_dirs == set()
         assert len(fs.written_reports) == 1
         assert fs.written_reports[0][1] == "/out"
+
+    def test_unidentified_root_copies_notebook_directory(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        searches = []
+
+        def no_root(notebook_path, project_root=None):
+            searches.append((notebook_path, project_root))
+            return ManifestSearchResult(ManifestSearchStatus.INCOMPLETE, detail="No project root")
+
+        monkeypatch.setattr(ManifestConstraintResolver, "find_project_manifest_root", staticmethod(no_root))
+        doc = _sample_valid_doc()
+        fs = FakeFileSystemPort(doc)
+        copied_from = []
+        hashed = []
+        sized = []
+        original_copy = fs.create_isolated_copy
+        original_hash = fs.compute_directory_sha256
+        original_size = fs.validate_workdir_size
+
+        def copy(source_dir, dest_dir=None):
+            copied_from.append(source_dir)
+            return original_copy(source_dir, dest_dir)
+
+        def hash_source(source_dir):
+            hashed.append(source_dir)
+            return original_hash(source_dir)
+
+        def size_source(source_dir, limit):
+            sized.append(source_dir)
+            return original_size(source_dir, limit)
+
+        monkeypatch.setattr(fs, "create_isolated_copy", copy)
+        monkeypatch.setattr(fs, "compute_directory_sha256", hash_source)
+        monkeypatch.setattr(fs, "validate_workdir_size", size_source)
+        kernel = FakeKernelPort()
+        orchestrator = ReproducibilityOrchestrator(
+            fs, FakeEnvironmentPort(fs_port=fs), kernel,
+            cell_transformer=IPythonCellTransformer(), manifest_text_reader=UTF8ManifestTextReader(),
+        )
+        notebook = str(tmp_path / "notebooks" / "demo.ipynb")
+        report = orchestrator.verify_notebook(notebook, RuntimeConfig(), safety_confirmed=True)
+        source = str(tmp_path / "notebooks")
+        assert report.final_status is ExecutionStatus.MATCHED
+        assert searches == [(notebook, None)]
+        assert copied_from == sized == [source]
+        assert hashed == [source, source]
+        assert kernel.start_calls[0][1] == fs.created_copies[0]
+        assert fs.active_temp_dirs == set()
 
     def test_skips_invalid_metadata_without_creating_copy_or_kernel(self) -> None:
         doc = NotebookDoc(

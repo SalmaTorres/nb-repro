@@ -125,14 +125,34 @@ class DependencyResolutionService:
             )
 
         target_py_ver = self._get_python_version(venv_python)
+        local_in_workdir = self._has_local_module(workdir, missing_module)
+        search = manifest_search_result
+        if not local_in_workdir and search is None:
+            search = self._manifest_constraint_resolver.find_project_manifest_root(
+                notebook_path, project_root
+            )
+        local_in_root = (
+            not local_in_workdir
+            and search is not None
+            and search.root is not None
+            and self._has_local_module(str(search.root), missing_module)
+        )
         origin = evaluate_module_origin(
             top_module,
             stdlib_modules=stdlib_modules,
-            has_local_module=self._has_local_module(workdir, missing_module),
+            has_local_module=local_in_workdir or local_in_root,
             optional_package_hint=optional_package_hint,
             target_python_version=target_py_ver,
         )
         if not origin.is_external_candidate:
+            if origin.reason == "local_module_not_installable" and local_in_root:
+                return self._result(
+                    ResolutionStatus.UNRESOLVED,
+                    "local_module_outside_workdir",
+                    f"Local module {missing_module!r} was found in the project root "
+                    "but not in the isolated working directory; no external package was installed.",
+                    {"project_root": str(search.root), "module": missing_module},
+                )
             status = (
                 ResolutionStatus.AMBIGUOUS
                 if origin.is_ambiguous
@@ -181,7 +201,7 @@ class DependencyResolutionService:
                 package_name,
                 venv_python,
                 project_root,
-                manifest_search_result,
+                search,
             )
         )
         if constraint_status in {
@@ -327,9 +347,30 @@ class DependencyResolutionService:
                 "missing_installer",
                 "EnvironmentPort does not support wheel installation.",
             )
-        installed_ok, install_err = installer(
-            venv_python, wheel_path, network_timeout=network_timeout
-        )
+        pip_constraints = constraint_evidence.get("pip_constraints", [])
+        constraint_file = None
+        if pip_constraints:
+            constraint_file = str(Path(wheel_dir) / "constraints.txt")
+            try:
+                Path(constraint_file).write_text(
+                    "\n".join(pip_constraints) + "\n", encoding="utf-8"
+                )
+            except OSError as exc:
+                return self._result(
+                    ResolutionStatus.UNRESOLVED,
+                    "constraint_file_write_failed",
+                    f"Could not write pip constraints: {exc}",
+                    constraint_evidence,
+                )
+        if constraint_file is None:
+            installed_ok, install_err = installer(
+                venv_python, wheel_path, network_timeout=network_timeout
+            )
+        else:
+            installed_ok, install_err = installer(
+                venv_python, wheel_path, network_timeout=network_timeout,
+                constraint_file=constraint_file,
+            )
         if not installed_ok:
             return self._result(
                 ResolutionStatus.UNRESOLVED,

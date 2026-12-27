@@ -490,7 +490,7 @@ print(json.dumps(sorted(names)))
         parsed = _run_json_query(
             python_executable,
             "import json; from packaging.markers import default_environment; "
-            "print(json.dumps(default_environment()))",
+            "env = default_environment(); env['extra'] = ''; print(json.dumps(env))",
         )
         if isinstance(parsed, dict) and all(
             isinstance(key, str) and isinstance(value, str)
@@ -551,6 +551,7 @@ print(json.dumps(packages))
         python_executable: str,
         wheel_path: str,
         network_timeout: float = 15.0,
+        constraint_file: str | None = None,
     ) -> tuple[bool, str]:
         """Install a verified wheel exclusively into the isolated venv, letting pip resolve transitives."""
         exe_path = Path(python_executable)
@@ -572,8 +573,10 @@ print(json.dumps(packages))
             "0",
             "--no-input",
             "--quiet",
-            wheel_path,
         ]
+        if constraint_file is not None:
+            cmd.extend(["--constraint", constraint_file])
+        cmd.append(wheel_path)
         try:
             proc = subprocess.run(
                 cmd,

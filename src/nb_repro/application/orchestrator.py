@@ -278,17 +278,21 @@ class ReproducibilityOrchestrator:
         project_root: str | None = None,
     ) -> DocumentReport:
         """Execute the reproducibility verification and Increment 2 dependency state machine."""
-        manifest_search_result = None
-        if project_root is not None:
-            manifest_search_result = self._manifest_constraint_resolver.find_project_manifest_root(
-                notebook_path, project_root
-            )
-            validation = manifest_search_result.explicit_root_validation
-            if validation is not None and validation.status is ExplicitProjectRootStatus.INVALID:
-                raise ValueError(validation.detail)
+        manifest_search_result = self._manifest_constraint_resolver.find_project_manifest_root(
+            notebook_path, project_root
+        )
+        validation = manifest_search_result.explicit_root_validation
+        if validation is not None and validation.status is ExplicitProjectRootStatus.INVALID:
+            raise ValueError(validation.detail)
         doc_started_at = _utc_now_iso()
         doc_deadline = time.monotonic() + config.doc_timeout
-        source_dir = str(Path(notebook_path).parent)
+        project_source = manifest_search_result.root
+        if project_source is None:
+            source_dir = str(Path(notebook_path).parent)
+            notebook_relative_dir = Path(".")
+        else:
+            source_dir = str(project_source)
+            notebook_relative_dir = Path(notebook_path).resolve().parent.relative_to(project_source)
 
         try:
             initial_sha256 = self._fs_port.compute_directory_sha256(source_dir)
@@ -429,11 +433,15 @@ class ReproducibilityOrchestrator:
                     )
                     break
 
-                workdir = self._fs_port.create_isolated_copy(source_dir)
-                temp_dirs.append(workdir)
+                copy_root = self._fs_port.create_isolated_copy(source_dir)
+                temp_dirs.append(copy_root)
+                workdir = (
+                    copy_root if notebook_relative_dir == Path(".")
+                    else str(Path(copy_root) / notebook_relative_dir)
+                )
 
                 if venv_dir is None or venv_python is None:
-                    venv_dir = f"{workdir}_venv"
+                    venv_dir = f"{copy_root}_venv"
                     temp_dirs.append(venv_dir)   
                     try:
                         venv_python = self._create_venv(
@@ -725,13 +733,13 @@ class ReproducibilityOrchestrator:
                         pass
 
                 # Clean dirty copy before attempting next cycle (preserving validated venv)
-                if workdir not in cleaned_dirs:
+                if copy_root not in cleaned_dirs:
                     cleanup_succeeded = self._fs_port.cleanup_temp_dir(
-                        workdir,
+                        copy_root,
                         delete_retries=config.delete_retries,
                     )
                     if cleanup_succeeded:
-                        cleaned_dirs.add(workdir)
+                        cleaned_dirs.add(copy_root)
         finally:
             try:
                 self._kernel_port.shutdown()

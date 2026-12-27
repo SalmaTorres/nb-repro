@@ -173,6 +173,7 @@ class EnvironmentPort(Protocol):
         python_executable: str,
         wheel_path: str,
         network_timeout: float = 15.0,
+        constraint_file: str | None = None,
     ) -> tuple[bool, str]:
         """Install a verified wheel inside the venv, letting pip resolve transitives."""
         ...

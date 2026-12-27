@@ -257,6 +257,41 @@ class FsAdapter:
             digest.update(b"\n")
         return digest.hexdigest()
 
+    def _reject_symlinks(self, root: Path) -> None:
+        """Reject symbolic links inside the non-excluded source tree."""
+        if root.is_symlink():
+            raise OSError("Symbolic links are not supported in the working directory.")
+
+        for current_root, dir_names, file_names in os.walk(root, followlinks=False):
+            base = Path(current_root)
+
+            included_dirs = []
+            for dir_name in dir_names:
+                if dir_name in EXCLUDED_DIRS:
+                    continue
+
+                candidate = base / dir_name
+                if candidate.is_symlink():
+                    relative_path = candidate.relative_to(root).as_posix()
+                    raise OSError(
+                        f"Symbolic link is not supported: {relative_path}"
+                    )
+
+                included_dirs.append(dir_name)
+
+            dir_names[:] = included_dirs
+
+            for file_name in file_names:
+                if file_name in EXCLUDED_DIRS:
+                    continue
+
+                candidate = base / file_name
+                if candidate.is_symlink():
+                    relative_path = candidate.relative_to(root).as_posix()
+                    raise OSError(
+                        f"Symbolic link is not supported: {relative_path}"
+                    )
+
     def validate_workdir_size(self, directory: str, max_workdir_bytes: int) -> int:
         """Return non-excluded directory size in bytes or raise WorkdirLimitError."""
         if max_workdir_bytes <= 0:
@@ -267,6 +302,7 @@ class FsAdapter:
         if not root.is_dir():
             raise NotADirectoryError(f"Path is not a directory: {directory}")
 
+        self._reject_symlinks(root)
         total_bytes = 0
         for current_root, dir_names, file_names in os.walk(root, followlinks=False):
             dir_names[:] = [d for d in dir_names if d not in EXCLUDED_DIRS]
@@ -290,6 +326,8 @@ class FsAdapter:
             raise FileNotFoundError(f"Source directory not found: {source_dir}")
         if not src.is_dir():
             raise NotADirectoryError(f"Source path is not a directory: {source_dir}")
+
+        self._reject_symlinks(src)
 
         if dest_dir is None:
             dst = Path(tempfile.mkdtemp(prefix="nb_repro_"))

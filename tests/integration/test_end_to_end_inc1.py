@@ -19,7 +19,7 @@ from nb_repro.adapters.primary import cli
 from nb_repro.adapters.secondary.env_adapter import LocalEnvironmentAdapter
 from nb_repro.adapters.secondary.fs_adapter import FsAdapter
 from nb_repro.adapters.secondary.kernel_adapter import JupyterKernelAdapter
-from nb_repro.domain.models import CodeCell
+from nb_repro.domain.models import CodeCell, ExecutionStatus, RuntimeConfig, SkipReason
 
 
 @pytest.fixture
@@ -84,6 +84,35 @@ def valid_project(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
+def nested_project(tmp_path: Path) -> Path:
+    project = tmp_path / "nested_project"
+    notebooks = project / "notebooks"
+    assets = project / "content" / "assets"
+    notebooks.mkdir(parents=True)
+    assets.mkdir(parents=True)
+    (project / ".git").mkdir()
+    (assets / "datos.txt").write_text("datos\n", encoding="utf-8")
+    (notebooks / "junto.txt").write_text("junto\n", encoding="utf-8")
+    notebook = nbformat.v4.new_notebook(
+        cells=[nbformat.v4.new_code_cell(
+            source=(
+                "from pathlib import Path\n"
+                "print(Path('../content/assets/datos.txt').read_text(encoding='utf-8').strip(), "
+                "Path('junto.txt').read_text(encoding='utf-8').strip())"
+            ),
+            id="read-data", execution_count=1,
+            outputs=[nbformat.v4.new_output("stream", name="stdout", text="datos junto\n")],
+        )],
+        metadata={
+            "kernelspec": {"name": "python3", "language": "python", "display_name": "Python 3"},
+            "language_info": {"name": "python", "version": ".".join(map(str, sys.version_info[:3]))},
+        },
+    )
+    nbformat.write(notebook, notebooks / "repro.ipynb")
+    return project
+
+
+@pytest.fixture
 def failing_project(tmp_path: Path) -> Path:
     """Create a real project directory with a notebook whose cell raises an exception."""
     project_dir = tmp_path / "failing_project"
@@ -142,6 +171,37 @@ class TestEndToEndIncrement1:
     def _offline_ipykernel_installation(self, monkeypatch, ipykernel_wheelhouse):
         monkeypatch.setenv("PIP_NO_INDEX", "1")
         monkeypatch.setenv("PIP_FIND_LINKS", str(ipykernel_wheelhouse))
+
+    def test_nested_notebook_uses_project_copy(
+        self, nested_project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        tracked = _track_created_temp_dirs(monkeypatch)
+        fs = FsAdapter()
+        before = fs.compute_directory_sha256(str(nested_project))
+        report = cli.build_use_case().verify_notebook(
+            str(nested_project / "notebooks" / "repro.ipynb"),
+            config=RuntimeConfig(network_timeout=120), safety_confirmed=True,
+        )
+        assert report.final_status is ExecutionStatus.MATCHED
+        assert report.exact_match
+        assert report.initial_sha256 == report.final_sha256 == before
+        assert fs.compute_directory_sha256(str(nested_project)) == before
+        assert len(tracked) == 2
+        assert all(not path.exists() for path in tracked)
+
+    def test_nested_notebook_size_limit_covers_project_root(
+        self, nested_project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def unexpected_copy(*_args, **_kwargs):
+            pytest.fail("Copy must not start when the project exceeds the limit")
+
+        monkeypatch.setattr(FsAdapter, "create_isolated_copy", unexpected_copy)
+        report = cli.build_use_case().verify_notebook(
+            str(nested_project / "notebooks" / "repro.ipynb"),
+            config=RuntimeConfig(max_workdir_bytes=1), safety_confirmed=True,
+        )
+        assert report.final_status is ExecutionStatus.SKIPPED
+        assert report.skip_reason is SkipReason.WORKDIR_LIMIT_EXCEEDED
 
     def test_e2e_valid_notebook_returns_0_and_cleans_ephemeral_dirs(
         self,
@@ -221,6 +281,8 @@ class TestEndToEndIncrement1:
                 str(nb_path),
                 "--output-dir",
                 str(out_dir),
+                "--project-root",
+                str(failing_project),
                 "--max-retries",
                 "1",
                 "--network-timeout",
@@ -402,6 +464,8 @@ class TestEndToEndIncrement1:
                 str(batch_dir),
                 "--output-dir",
                 str(out_dir),
+                "--project-root",
+                str(batch_dir),
                 "--max-retries",
                 "0",
                 "--network-timeout",
@@ -476,7 +540,14 @@ class TestEndToEndIncrement1:
         runner = CliRunner()
         result = runner.invoke(
             cli.app,
-            [str(corrupt_nb), "--output-dir", str(out_dir), "--yes"],
+            [
+                str(corrupt_nb),
+                "--output-dir",
+                str(out_dir),
+                "--project-root",
+                str(project_dir),
+                "--yes",
+            ],
         )
 
         assert result.exit_code == 1, result.output

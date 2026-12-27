@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+import shutil
+import subprocess
 from collections.abc import Mapping
 from io import BytesIO
 from pathlib import Path
@@ -10,6 +13,7 @@ from typing import Any
 import pytest
 
 from nb_repro.adapters.secondary.ipython_cell_transformer import IPythonCellTransformer
+from nb_repro.adapters.secondary.fs_adapter import FsAdapter
 from nb_repro.adapters.secondary.manifest_text_reader import UTF8ManifestTextReader
 from nb_repro.application.orchestrator import ReproducibilityOrchestrator
 from nb_repro.application.dependency_resolution import DependencyResolutionService
@@ -637,19 +641,34 @@ class TestDependencyMappingAndWheelSelection:
         assert result.reason == reason
 
 
-def test_dependency_service_does_not_fall_back_to_host_query_results() -> None:
+def test_dependency_service_does_not_fall_back_to_host_query_results(tmp_path: Path) -> None:
     class HostOnlyEnvironment:
+        def __init__(self) -> None:
+            self.install_calls = []
+
         def get_host_python_version(self) -> tuple[int, int, int]:
             return (3, 12, 1)
 
-    service = DependencyResolutionService(  # type: ignore[arg-type]
-        None, HostOnlyEnvironment(), None, None
-    )
+        def install_wheel_package(self, *args, **kwargs):
+            self.install_calls.append((args, kwargs))
+            return True, ""
 
-    assert service._get_python_version("target-python") is None
-    assert service._get_wheel_tags("target-python") is None
-    assert service._get_installed_packages("target-python") is None
-    assert service._get_stdlib_modules("target-python") is None
+    env = HostOnlyEnvironment()
+    registry = _MockRegistry()
+    service = DependencyResolutionService(
+        _MockFS(_sample_doc()), env, registry, ManifestConstraintResolver(env, UTF8ManifestTextReader())
+    )
+    result = service.resolve_and_install(
+        top_module="yaml", missing_module="yaml", optional_package_hint=None,
+        workdir=str(tmp_path), notebook_path=str(tmp_path / "nb.ipynb"),
+        venv_python="target-python", network_timeout=1, temp_dirs=[],
+    )
+    assert env.get_host_python_version() == (3, 12, 1)
+    assert result.decision == "target_stdlib_query_unavailable"
+    assert not result.installed
+    assert registry.queried_packages == []
+    assert registry.download_calls == []
+    assert env.install_calls == []
 
 
 def test_successful_pypi_response_without_releases_is_invalid_metadata(
@@ -780,7 +799,10 @@ class _MockEnv:
     def get_installed_packages(self, python_executable: str) -> dict[str, str]:
         return dict(self.installed)
 
-    def install_wheel_package(self, python_executable: str, wheel_path: str, network_timeout: float = 15.0) -> tuple[bool, str]:
+    def install_wheel_package(
+        self, python_executable: str, wheel_path: str, network_timeout: float = 15.0,
+        constraint_file: str | None = None,
+    ) -> tuple[bool, str]:
         self.install_calls.append(wheel_path)
         if self.install_ok:
             self.installed["pyyaml"] = "6.0.2"
@@ -939,6 +961,117 @@ def _run_manifest_dependency_attempt(
 
 
 class TestDependencyResolutionService:
+    @pytest.mark.parametrize("layout", ["module", "package", "src"])
+    def test_root_local_module_outside_workdir_is_not_installed(
+        self, tmp_path: Path, layout: str
+    ) -> None:
+        project = tmp_path / "project"
+        notebook_dir = project / "notebooks"
+        notebook_dir.mkdir(parents=True)
+        (project / ".git").mkdir()
+        workdir = tmp_path / "work"
+        workdir.mkdir()
+        module = "localdemo"
+        if layout == "module":
+            (project / f"{module}.py").write_text("", encoding="utf-8")
+        else:
+            package = (project / "src" if layout == "src" else project) / module
+            package.mkdir(parents=True)
+            (package / "__init__.py").write_text("", encoding="utf-8")
+
+        fs = FsAdapter()
+        assert fs.has_local_module(str(project), module)
+        assert not fs.has_local_module(str(workdir), module)
+        env = _MockEnv()
+        registry = _MockRegistry()
+        resolver = ManifestConstraintResolver(env, UTF8ManifestTextReader())
+        result = DependencyResolutionService(fs, env, registry, resolver).resolve_and_install(
+            top_module=module, missing_module=module, optional_package_hint=None,
+            workdir=str(workdir), notebook_path=str(notebook_dir / "example.ipynb"),
+            venv_python="target-python", network_timeout=1, temp_dirs=[],
+        )
+        assert result.decision == "local_module_outside_workdir"
+        assert result.evidence["project_root"] == str(project.resolve())
+        assert not result.installed
+        assert registry.queried_packages == []
+        assert registry.download_calls == []
+        assert env.install_calls == []
+
+    def test_local_workdir_module_keeps_existing_decision(self, tmp_path: Path) -> None:
+        (tmp_path / "localdemo.py").write_text("", encoding="utf-8")
+        env = _MockEnv()
+        registry = _MockRegistry()
+        service = DependencyResolutionService(
+            FsAdapter(), env, registry, ManifestConstraintResolver(env, UTF8ManifestTextReader())
+        )
+        result = service.resolve_and_install(
+            top_module="localdemo", missing_module="localdemo", optional_package_hint=None,
+            workdir=str(tmp_path), notebook_path=str(tmp_path / "example.ipynb"),
+            venv_python="target-python", network_timeout=1, temp_dirs=[],
+        )
+        assert result.decision == "local_module_not_installable"
+        assert not result.installed
+        assert registry.queried_packages == []
+        assert registry.download_calls == []
+        assert env.install_calls == []
+
+    def test_external_module_without_local_code_still_resolves(self, tmp_path: Path) -> None:
+        project = tmp_path / "project"
+        project.mkdir()
+        (project / ".git").mkdir()
+        workdir = tmp_path / "work"
+        workdir.mkdir()
+        env = _MockEnv()
+        registry = _MockRegistry({"PyYAML": _yaml_metadata()})
+        service = DependencyResolutionService(
+            FsAdapter(), env, registry, ManifestConstraintResolver(env, UTF8ManifestTextReader())
+        )
+        temp_dirs: list[str] = []
+        try:
+            result = service.resolve_and_install(
+                top_module="yaml", missing_module="yaml", optional_package_hint=None,
+                workdir=str(workdir), notebook_path=str(project / "example.ipynb"),
+                venv_python="target-python", network_timeout=1, temp_dirs=temp_dirs,
+            )
+            assert result.installed
+            assert registry.queried_packages == ["PyYAML"]
+            assert len(env.install_calls) == 1
+        finally:
+            for directory in temp_dirs:
+                FsAdapter().cleanup_temp_dir(directory)
+
+    def test_unidentified_root_does_not_use_ancestor_modules(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        project = tmp_path / "project"
+        notebooks = project / "notebooks"
+        notebooks.mkdir(parents=True)
+        (project / "localdemo.py").write_text("", encoding="utf-8")
+        workdir = tmp_path / "work"
+        workdir.mkdir()
+        original_exists = Path.exists
+
+        def exists_without_git(path: Path, *args: Any, **kwargs: Any) -> bool:
+            return False if path.name == ".git" else original_exists(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "exists", exists_without_git)
+        env = _MockEnv()
+        registry = _MockRegistry()
+        service = DependencyResolutionService(
+            FsAdapter(), env, registry, ManifestConstraintResolver(env, UTF8ManifestTextReader())
+        )
+        result = service.resolve_and_install(
+            top_module="localdemo", missing_module="localdemo", optional_package_hint=None,
+            workdir=str(workdir), notebook_path=str(notebooks / "example.ipynb"),
+            venv_python="target-python", network_timeout=1, temp_dirs=[],
+        )
+        assert result.decision == "manifest_constraints_deferred"
+        assert result.evidence["manifest_search_status"] == "incomplete"
+        assert not result.installed
+        assert registry.queried_packages == []
+        assert registry.download_calls == []
+        assert env.install_calls == []
+
     def test_registry_checks_download_digest_and_reads_wheel_metadata(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1133,12 +1266,180 @@ class TestDependencyResolutionService:
 
 
 class TestManifestConstraintIntegration:
-    @pytest.mark.parametrize("failure", ["read", "decode", "toml"])
+    def test_conda_name_normalization_blocks_matching_distribution(self, tmp_path: Path) -> None:
+        (tmp_path / "environment.yml").write_text("dependencies: [scikit_learn]\n", encoding="utf-8")
+        env = _MockEnv()
+        registry = _MockRegistry()
+        service = DependencyResolutionService(
+            _MockFS(_sample_doc()), env, registry, ManifestConstraintResolver(env, UTF8ManifestTextReader())
+        )
+        temp_dirs: list[str] = []
+        result = service.resolve_and_install(
+            top_module="sklearn", missing_module="sklearn", optional_package_hint=None,
+            workdir=str(tmp_path), notebook_path=str(tmp_path / "notebook.ipynb"),
+            project_root=str(tmp_path), venv_python="target-python", network_timeout=1, temp_dirs=temp_dirs,
+        )
+        assert result.decision == "manifest_constraints_deferred"
+        assert result.evidence["conda_blocking_declarations"][0]["name"] == "scikit_learn"
+        assert registry.queried_packages == []
+        assert registry.download_calls == []
+        assert env.install_calls == []
+        assert temp_dirs == []
+
+    def test_environment_pip_constraint_reaches_and_filters_wheel_selection(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (tmp_path / "environment.yml").write_text(
+            "dependencies:\n  - pip:\n      - PyYAML<6.0.3\n", encoding="utf-8"
+        )
+        metadata = _yaml_metadata()
+        release = metadata["releases"]["6.0.2"][0]
+        metadata["releases"]["6.0.3"] = [{
+            **release, "filename": "PyYAML-6.0.3-py3-none-any.whl",
+            "url": "https://example.test/PyYAML-6.0.3-py3-none-any.whl",
+        }]
+        specifiers: list[str | None] = []
+
+        def capture_selection(*args: Any, **kwargs: Any) -> Any:
+            specifiers.append(kwargs["version_specifier"])
+            return select_compatible_wheel(*args, **kwargs)
+
+        monkeypatch.setattr("nb_repro.application.dependency_resolution.select_compatible_wheel", capture_selection)
+        outcome, env, registry = _run_manifest_dependency_attempt(tmp_path, metadata=metadata, project_root=tmp_path)
+        assert specifiers == ["<6.0.3"]
+        assert outcome[0] is True
+        assert outcome[2] == "PyYAML==6.0.2"
+        assert outcome[1].evidence["selected_version"] == "6.0.2"
+        assert registry.download_calls == [release["url"]]
+        assert len(env.install_calls) == 1
+
+    def test_conda_blocking_evidence_is_written_to_json(self, tmp_path: Path) -> None:
+        manifest = tmp_path / "environment.yml"
+        manifest.write_text("dependencies: [PyYAML=6]\n", encoding="utf-8")
+        env = _MockEnv()
+        registry = _MockRegistry()
+        kernel = _ScriptedKernel({1: (
+            CellOutput(output_type="error", ename="ModuleNotFoundError", evalue="No module named 'yaml'"),
+        )})
+        orchestrator = ReproducibilityOrchestrator(
+            _MockFS(_sample_doc()), env, kernel, registry_port=registry,
+            cell_transformer=IPythonCellTransformer(), manifest_text_reader=UTF8ManifestTextReader(),
+        )
+        report = orchestrator.verify_notebook(
+            str(tmp_path / "notebook.ipynb"), config=RuntimeConfig(max_retries=2),
+            safety_confirmed=True, project_root=str(tmp_path),
+        )
+        output = FsAdapter().write_report(report, str(tmp_path / "reports"))
+        payload = json.loads(Path(output).read_text(encoding="utf-8"))
+        assert payload["inconsistencies"][0]["evidence"]["conda_blocking_declarations"] == [{
+            "raw": "PyYAML=6", "name": "pyyaml", "source_file": str(manifest.resolve()),
+            "kind": "untranslated", "reason": "conda_spec_not_translated",
+            "blocking_reason": "name_match_without_verified_translation",
+        }]
+
+    def test_requirements_variants_are_recorded_and_only_explicit_includes_apply(self, tmp_path: Path) -> None:
+        (tmp_path / ".git").mkdir()
+        main = tmp_path / "requirements.txt"
+        variant = tmp_path / "requirements-dev.txt"
+        other = tmp_path / "requirements-test.txt"
+        main.write_text("PyYAML>=6\n", encoding="utf-8")
+        variant.write_text("PyYAML<7\n", encoding="utf-8")
+        other.write_text("PyYAML<1\n", encoding="utf-8")
+        resolver = ManifestConstraintResolver(_MockEnv(), UTF8ManifestTextReader())
+        search = resolver.find_project_manifest_root(str(tmp_path / "notebook.ipynb"))
+        assert search.manifests == (main,)
+        assert search.requirements_variants == (variant, other)
+        status, specifier, evidence = resolver.resolve_declared_constraints(
+            str(tmp_path / "notebook.ipynb"), "PyYAML", "target-python", search_result=search
+        )
+        assert status is ConstraintStatus.COMPATIBLE
+        assert specifier == ">=6"
+        assert evidence["requirements_variants"] == [str(variant), str(other)]
+        main.write_text("-r requirements-dev.txt\nPyYAML>=6\n", encoding="utf-8")
+        status, specifier, evidence = resolver.resolve_declared_constraints(
+            str(tmp_path / "notebook.ipynb"), "PyYAML", "target-python", search_result=search
+        )
+        assert status is ConstraintStatus.COMPATIBLE
+        assert specifier == "<7,>=6"
+        assert {item["source_file"] for item in evidence["declared_constraints"]} == {str(main), str(variant)}
+
+    @pytest.mark.parametrize("name", ["environment.yml", "environment.yaml"])
+    def test_environment_dispatch_records_conda_without_applying_it(self, tmp_path: Path, name: str) -> None:
+        (tmp_path / "requirements.txt").write_text("PyYAML>=6\n", encoding="utf-8")
+        (tmp_path / "pyproject.toml").write_text('[project]\ndependencies = ["PyYAML<7"]\n', encoding="utf-8")
+        environment = tmp_path / name
+        environment.write_text("dependencies:\n  - python=3.12\n  - numpy=5\n  - pip:\n      - PyYAML!=6.0.1\n", encoding="utf-8")
+        resolver = ManifestConstraintResolver(_MockEnv(), UTF8ManifestTextReader())
+        status, specifier, evidence = resolver.resolve_declared_constraints(
+            str(tmp_path / "notebook.ipynb"), "PyYAML", "target-python", project_root=str(tmp_path)
+        )
+        assert status is ConstraintStatus.COMPATIBLE
+        assert set(specifier.split(",")) == {">=6", "<7", "!=6.0.1"}
+        assert {item["kind"] for item in evidence["conda_declarations"]} == {"context", "untranslated"}
+        assert all(item["source_file"] == str(environment) for item in evidence["conda_declarations"])
+        assert "conda_blocking_declarations" not in evidence
+
+    @pytest.mark.parametrize("declaration", ["pyyaml>=6", "conda-forge::PyYAML=6.0=build_0"])
+    def test_matching_conda_name_blocks_and_is_preserved_in_report(
+        self, tmp_path: Path, declaration: str
+    ) -> None:
+        environment = tmp_path / "environment.yml"
+        environment.write_text(
+            f"dependencies:\n  - {declaration}\n  - pip:\n      - PyYAML>=6\n", encoding="utf-8"
+        )
+        fs = _MockFS(_sample_doc())
+        env = _MockEnv()
+        registry = _MockRegistry({"PyYAML": _yaml_metadata()})
+        kernel = _ScriptedKernel({1: (
+            CellOutput(output_type="error", ename="ModuleNotFoundError", evalue="No module named 'yaml'"),
+        )})
+        orchestrator = ReproducibilityOrchestrator(
+            fs, env, kernel, registry_port=registry, cell_transformer=IPythonCellTransformer(),
+            manifest_text_reader=UTF8ManifestTextReader(),
+        )
+        report = orchestrator.verify_notebook(
+            str(tmp_path / "notebook.ipynb"), config=RuntimeConfig(max_retries=2),
+            safety_confirmed=True, project_root=str(tmp_path), output_dir="reports",
+        )
+        finding = report.inconsistencies[0]
+        assert finding.resolution_status is ResolutionStatus.UNRESOLVED
+        evidence = finding.to_dict()["evidence"]
+        assert evidence["decision"] == "manifest_constraints_deferred"
+        assert evidence["constraint_status"] == "deferred"
+        assert evidence["pep508_effective_specifier"] == ">=6"
+        assert evidence["conda_blocking_declarations"] == [{
+            "raw": declaration, "name": "pyyaml", "source_file": str(environment.resolve()),
+            "kind": "untranslated", "reason": "conda_spec_not_translated",
+            "blocking_reason": "name_match_without_verified_translation",
+        }]
+        assert fs.reports == [report]
+        assert registry.queried_packages == []
+        assert registry.download_calls == []
+        assert env.install_calls == []
+        assert kernel.cycle == 1
+
+    @pytest.mark.parametrize("package", ["python", "pip"])
+    def test_conda_context_never_blocks_even_when_name_matches(self, tmp_path: Path, package: str) -> None:
+        (tmp_path / "environment.yaml").write_text("dependencies: [python=3.12, pip]\n", encoding="utf-8")
+        resolver = ManifestConstraintResolver(_MockEnv(), UTF8ManifestTextReader())
+        status, specifier, evidence = resolver.resolve_declared_constraints(
+            str(tmp_path / "notebook.ipynb"), package, "target-python", project_root=str(tmp_path)
+        )
+        assert status is ConstraintStatus.COMPATIBLE
+        assert specifier is None
+        assert len(evidence["conda_declarations"]) == 2
+        assert "conda_blocking_declarations" not in evidence
+
+    @pytest.mark.parametrize("failure", ["read", "decode", "toml", "dependencies_structure"])
     def test_pyproject_read_or_syntax_error_blocks_resolution(
         self, tmp_path: Path, failure: str
     ) -> None:
         manifest = tmp_path / "pyproject.toml"
-        manifest.write_text("[project\n" if failure == "toml" else "[project]\n", encoding="utf-8")
+        contents = {
+            "toml": "[project\n",
+            "dependencies_structure": '[project]\ndependencies = "demo<2"\n',
+        }.get(failure, "[project]\n")
+        manifest.write_text(contents, encoding="utf-8")
 
         def read_text(path: Path) -> str:
             if failure == "read":
@@ -1289,6 +1590,86 @@ class TestManifestConstraintIntegration:
         assert registry.download_calls == []
         assert env.install_calls == []
 
+    def test_automatic_root_does_not_select_user_home_git_for_temp_notebook(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = tmp_path / "user"
+        home.mkdir()
+        (home / ".git").mkdir()
+        (home / "requirements.txt").write_text("unrelated==1\n", encoding="utf-8")
+        notebook = home / "AppData" / "Local" / "Temp" / "pytest" / "project" / "example.ipynb"
+        notebook.parent.mkdir(parents=True)
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+
+        result = ManifestConstraintResolver.find_project_manifest_root(str(notebook))
+
+        assert result.status.value == "incomplete"
+        assert result.root is None
+        assert home / "requirements.txt" not in result.manifests
+
+    def test_automatic_root_does_not_search_above_system_temp(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        parent = tmp_path / "workspace"
+        parent.mkdir()
+        (parent / ".git").mkdir()
+        temp = parent / "temp"
+        notebook = temp / "pytest" / "project" / "example.ipynb"
+        notebook.parent.mkdir(parents=True)
+        monkeypatch.setattr(
+            "nb_repro.application.manifest_constraint_resolver.gettempdir", lambda: str(temp)
+        )
+
+        result = ManifestConstraintResolver.find_project_manifest_root(str(notebook))
+
+        assert result.status.value == "incomplete"
+        assert result.root is None
+
+    def test_automatic_root_detects_git_repository_below_user_home(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        git = shutil.which("git")
+        if git is None:
+            pytest.skip("git is required to create a repository")
+        home = tmp_path / "user"
+        home.mkdir()
+        (home / ".git").mkdir()
+        project = home / "projects" / "repo"
+        project.mkdir(parents=True)
+        subprocess.run(
+            [git, "init", "--quiet", "--template=", str(project)],
+            check=True, capture_output=True, text=True,
+        )
+        notebooks = project / "notebooks"
+        notebooks.mkdir()
+        (project / "requirements.txt").write_text("demo>=1\n", encoding="utf-8")
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+
+        result = ManifestConstraintResolver.find_project_manifest_root(str(notebooks / "example.ipynb"))
+
+        assert result.root == project
+        assert result.status.value == "complete"
+        assert result.manifests == (project / "requirements.txt",)
+
+    def test_explicit_root_still_precedes_user_home_git(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = tmp_path / "user"
+        home.mkdir()
+        (home / ".git").mkdir()
+        project = home / "Temp" / "project"
+        project.mkdir(parents=True)
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+
+        result = ManifestConstraintResolver.find_project_manifest_root(
+            str(project / "example.ipynb"), str(project)
+        )
+
+        assert result.root == project
+        assert result.status.value == "absent"
+        assert result.explicit_root_validation is not None
+        assert result.explicit_root_validation.status is ExplicitProjectRootStatus.VALID
+
     def test_manifest_search_is_bounded_and_uses_nearest_root(self, tmp_path: Path) -> None:
         project = tmp_path / "project"
         nested = project / "notebooks" / "deep"
@@ -1427,7 +1808,7 @@ class TestManifestConstraintIntegration:
         )
         assert outcome[0] is False
         assert outcome[1].evidence["manifest_search_status"] == "incomplete"
-        assert "not identifiable" in outcome[1].evidence["manifest_search_detail"]
+        assert "provide project_root" in outcome[1].evidence["manifest_search_detail"]
         assert registry.queried_packages == []
         assert registry.download_calls == []
         assert env.install_calls == []
@@ -1561,6 +1942,53 @@ class TestManifestConstraintIntegration:
 
 class TestOrchestratorDependencyTreatment:
     """Verify end-to-end dependency resolution and rejection paths with mocked ports."""
+
+    def test_unknown_nominal_distribution_is_verified_and_reexecuted(self) -> None:
+        module = "demoalpha"
+        origin = evaluate_module_origin(
+            module, stdlib_modules=frozenset(), has_local_module=False
+        )
+        assert origin.is_external_candidate is True
+        assert origin.candidate_packages == ("demoalpha",)
+        assert origin.reason == "normalized_candidate_requires_record_verification"
+        assert is_module_provided_by_wheel(origin, frozenset({module}))
+
+        registry = _MockRegistry(
+            metadata_by_pkg={
+                module: {
+                    "info": {"name": module},
+                    "releases": {"1.0.0": [{
+                        "filename": "demoalpha-1.0.0-py3-none-any.whl",
+                        "packagetype": "bdist_wheel",
+                        "url": "https://example.test/demoalpha-1.0.0-py3-none-any.whl",
+                        "digests": {"sha256": "a" * 64},
+                        "yanked": False,
+                    }]},
+                }
+            },
+            wheel_modules=frozenset({module}),
+        )
+        env = _MockEnv()
+        kernel = _ScriptedKernel({
+            1: (CellOutput(output_type="error", ename="ModuleNotFoundError",
+                           evalue="No module named 'demoalpha'"),),
+            2: (CellOutput(output_type="stream", name="stdout", text="ok\n"),),
+        })
+        orchestrator = ReproducibilityOrchestrator(
+            _MockFS(_sample_doc("import demoalpha\nprint('ok')")), env, kernel,
+            registry_port=registry, cell_transformer=IPythonCellTransformer(),
+            manifest_text_reader=UTF8ManifestTextReader(),
+        )
+        report = orchestrator.verify_notebook(
+            TEST_NOTEBOOK_PATH, config=RuntimeConfig(max_retries=2), safety_confirmed=True
+        )
+        assert registry.queried_packages == [module]
+        assert len(env.install_calls) == 1
+        assert report.installed_dependencies == ("demoalpha==1.0.0",)
+        assert report.final_status is ExecutionStatus.MATCHED
+        assert len(report.cycles) == 2
+        assert report.inconsistencies[0].resolution_status is ResolutionStatus.RESOLVED
+        assert report.inconsistencies[0].evidence["mapping_source"] == "pypi_record_verified"
 
     def test_resolves_divergent_package_and_reexecutes_to_matched(self) -> None:
         doc = _sample_doc()

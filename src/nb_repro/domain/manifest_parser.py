@@ -9,6 +9,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Iterable, Protocol
 
+import yaml
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
@@ -55,6 +56,7 @@ class ManifestIssueKind(StrEnum):
 
     READ_ERROR = "read_error"
     INVALID_TOML = "invalid_toml"
+    INVALID_YAML = "invalid_yaml"
     INVALID_STRUCTURE = "invalid_structure"
     INVALID_REQUIREMENT = "invalid_requirement"
     OMITTED_ENTRY = "omitted_entry"
@@ -71,12 +73,29 @@ class ManifestIssue:
     detail: str = ""
 
 
+class CondaDeclarationKind(StrEnum):
+    CONTEXT = "context"
+    UNTRANSLATED = "untranslated"
+
+
+@dataclass(frozen=True, slots=True)
+class CondaDeclaration:
+    """A Conda entry retained without treating it as a PyPI constraint."""
+
+    raw: str
+    name: str | None
+    source_file: str
+    kind: CondaDeclarationKind
+    reason: str
+
+
 @dataclass(frozen=True, slots=True)
 class ManifestAnalysis:
     constraints: tuple[DependencyConstraint, ...] = ()
     notes: tuple[str, ...] = ()
     incomplete: bool = False
     issues: tuple[ManifestIssue, ...] = ()
+    conda_declarations: tuple[CondaDeclaration, ...] = ()
 
     def for_package(self, package_name: str) -> tuple[DependencyConstraint, ...]:
         normalized = canonicalize_name(package_name)
@@ -102,7 +121,7 @@ _OPTION_RE = re.compile(r"^\s*--?[A-Za-z][A-Za-z0-9_-]*(?:\s|=|$)")
 
 
 class DependencyManifestParser:
-    """Read requirements files and PEP 621 project dependencies under a project root."""
+    """Read dependency manifests under a project root."""
 
     def __init__(self, project_root: str | Path, *, max_depth: int = 8, max_files: int = 64) -> None:
         if max_depth < 0 or max_files < 1:
@@ -154,7 +173,7 @@ class DependencyManifestParser:
         dependencies = project.get("dependencies", [])
         if not isinstance(dependencies, list):
             note = f"{manifest}: [project].dependencies must be an array"
-            return ManifestAnalysis(notes=(note,), issues=(
+            return ManifestAnalysis(notes=(note,), incomplete=True, issues=(
                 ManifestIssue(ManifestIssueKind.INVALID_STRUCTURE, str(manifest), detail=note),
             ))
         constraints: list[DependencyConstraint] = []
@@ -168,6 +187,64 @@ class DependencyManifestParser:
                 continue
             self._parse_requirement(raw, str(manifest), None, constraints, notes, issues)
         return ManifestAnalysis(tuple(constraints), tuple(notes), issues=tuple(issues))
+
+    def parse_environment(
+        self, path: str | Path, *, read_text: ManifestTextReader
+    ) -> ManifestAnalysis:
+        """Read pip requirements and retain Conda declarations without translating them."""
+        manifest = self._resolve(path, self.root)
+        source = str(manifest)
+        try:
+            payload = yaml.safe_load(read_text(manifest))
+        except (OSError, ValueError, yaml.YAMLError) as exc:
+            note = f"Could not parse {manifest}: {exc}"
+            kind = (
+                ManifestIssueKind.INVALID_YAML
+                if isinstance(exc, yaml.YAMLError) or isinstance(exc, ValueError) and not isinstance(exc, UnicodeError)
+                else ManifestIssueKind.READ_ERROR
+            )
+            return ManifestAnalysis(
+                notes=(note,), incomplete=True, issues=(ManifestIssue(kind, source, detail=note),)
+            )
+
+        if not isinstance(payload, dict) or not isinstance(payload.get("dependencies", []), list):
+            note = f"{manifest}: dependencies must be a list in a YAML mapping"
+            return ManifestAnalysis(
+                notes=(note,), incomplete=True,
+                issues=(ManifestIssue(ManifestIssueKind.INVALID_STRUCTURE, source, detail=note),),
+            )
+
+        constraints: list[DependencyConstraint] = []
+        conda: list[CondaDeclaration] = []
+        notes: list[str] = []
+        issues: list[ManifestIssue] = []
+        incomplete = False
+
+        def invalid_structure(detail: str) -> None:
+            nonlocal incomplete
+            incomplete = True
+            notes.append(f"{manifest}: {detail}")
+            issues.append(ManifestIssue(ManifestIssueKind.INVALID_STRUCTURE, source, detail=notes[-1]))
+
+        for entry in payload.get("dependencies", []):
+            if isinstance(entry, str):
+                match = re.match(r"^(?:[^\s:]+::)?([A-Za-z0-9_][A-Za-z0-9_.-]*)", entry.strip())
+                name = match.group(1).lower() if match else None
+                context = name in {"python", "pip"}
+                conda.append(CondaDeclaration(
+                    raw=entry, name=name, source_file=source,
+                    kind=CondaDeclarationKind.CONTEXT if context else CondaDeclarationKind.UNTRANSLATED,
+                    reason="environment_tool_or_interpreter" if context else "conda_spec_not_translated",
+                ))
+            elif isinstance(entry, dict) and set(entry) == {"pip"} and isinstance(entry["pip"], list):
+                for raw in entry["pip"]:
+                    if not isinstance(raw, str):
+                        invalid_structure("pip dependency entry must be a string")
+                        continue
+                    self._parse_requirement(raw, source, None, constraints, notes, issues)
+            else:
+                invalid_structure("unexpected dependency entry or pip section")
+        return ManifestAnalysis(tuple(constraints), tuple(notes), incomplete, tuple(issues), tuple(conda))
 
     def _resolve(self, path: str | Path, base: Path) -> Path:
         supplied = Path(path)

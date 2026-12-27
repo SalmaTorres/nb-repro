@@ -7,8 +7,10 @@ import hashlib
 import json
 import platform
 import shutil
+import subprocess
 import sys
 import threading
+import venv
 import zipfile
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -24,6 +26,8 @@ from nb_repro.adapters.secondary.manifest_text_reader import UTF8ManifestTextRea
 from nb_repro.adapters.secondary.kernel_adapter import JupyterKernelAdapter
 from nb_repro.adapters.secondary.pypi_adapter import PyPIRegistryAdapter
 from nb_repro.application.orchestrator import ReproducibilityOrchestrator
+from nb_repro.application.dependency_resolution import DependencyResolutionService
+from nb_repro.application.manifest_constraint_resolver import ManifestConstraintResolver
 from nb_repro.domain.models import (
     ExecutionStatus,
     RegistryLookupError,
@@ -685,10 +689,19 @@ class TestDependencyIntegration:
             cell_transformer=IPythonCellTransformer(),
             manifest_text_reader=UTF8ManifestTextReader(),
         )
+        hashed_directories: list[Path] = []
+        original_directory_hash = fs.compute_directory_sha256
+
+        def record_directory_hash(directory: str) -> str:
+            hashed_directories.append(Path(directory).resolve())
+            return original_directory_hash(directory)
+
+        monkeypatch.setattr(fs, "compute_directory_sha256", record_directory_hash)
         rep_imp = orch.verify_notebook(
             str(proj_imp / "imp.ipynb"),
             RuntimeConfig(max_retries=3, network_timeout=120.0),
             safety_confirmed=True,
+            project_root=str(proj_imp),
         )
         assert rep_imp.final_status is ExecutionStatus.FAILED
         assert len(rep_imp.cycles) == 1
@@ -723,6 +736,9 @@ class TestDependencyIntegration:
             safety_confirmed=True,
             project_root=str(proj_pip),
         )
+        assert hashed_directories == [
+            proj_imp.resolve(), proj_imp.resolve(), proj_pip.resolve(), proj_pip.resolve()
+        ]
         assert rep_pip.final_status is ExecutionStatus.FAILED
         assert len(rep_pip.cycles) == 1
         assert rep_pip.inconsistencies[0].resolution_status is ResolutionStatus.UNRESOLVED
@@ -801,3 +817,71 @@ class TestDependencyIntegration:
         assert inconsistency.resolution_status is ResolutionStatus.UNRESOLVED
         assert inconsistency.evidence["decision"] == "incompatible_python_version"
         assert inconsistency.evidence["package_name"] == "future-only"
+
+
+@pytest.mark.parametrize("scenario", ["fresh", "preinstalled", "conflict", "inactive_marker"])
+def test_transitive_manifest_constraints(
+    tmp_path: Path, local_pypi_server: dict, monkeypatch: pytest.MonkeyPatch, scenario: str
+) -> None:
+    """Exercise pip's real transitive resolution against local wheels only."""
+    wheels = local_pypi_server["wheelhouse"]
+    alpha, digest = _build_pure_python_wheel(
+        wheels, dist_name="demoalpha", version="1.0.0",
+        module_files={"demoalpha/__init__.py": "VALUE = 1\n"},
+        requires_dist=("demobeta>=2" if scenario == "conflict" else "demobeta>=1",),
+    )
+    betas = {}
+    for version in ("1.5.0", "2.0.0"):
+        betas[version], _ = _build_pure_python_wheel(
+            wheels, dist_name="demobeta", version=version,
+            module_files={"demobeta/__init__.py": f"VERSION = {version!r}\n"},
+        )
+    local_pypi_server["metadata_map"]["demoalpha"] = {
+        "info": {"name": "demoalpha"},
+        "releases": {"1.0.0": [{
+            "filename": alpha.name, "packagetype": "bdist_wheel",
+            "url": f"{local_pypi_server['base_url']}/packages/{alpha.name}",
+            "digests": {"sha256": digest}, "requires_python": ">=3.8", "yanked": False,
+        }]},
+    }
+    monkeypatch.setenv("PIP_NO_INDEX", "1")
+    monkeypatch.setenv("PIP_FIND_LINKS", str(wheels))
+    project = tmp_path / "project"
+    project.mkdir()
+    declaration = 'demobeta<2; python_version < "3.0"' if scenario == "inactive_marker" else "demobeta<2"
+    (project / "requirements.txt").write_text(declaration + "\n", encoding="utf-8")
+    envdir = tmp_path / "venv"
+    venv.EnvBuilder(with_pip=True).create(envdir)
+    python = envdir / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+    setup = [str(python), "-m", "pip", "install", "--no-index", "--no-deps", str(next(wheels.glob("packaging-*.whl")))]
+    if scenario == "preinstalled":
+        setup.append(str(betas["2.0.0"]))
+    subprocess.run(setup, check=True, capture_output=True, text=True)
+    adapter = LocalEnvironmentAdapter()
+    service = DependencyResolutionService(
+        FsAdapter(), adapter, PyPIRegistryAdapter(local_pypi_server["base_url"] + "/pypi"),
+        ManifestConstraintResolver(adapter, UTF8ManifestTextReader()),
+    )
+    temp_dirs: list[str] = []
+    try:
+        result = service.resolve_and_install(
+            top_module="demoalpha", missing_module="demoalpha", optional_package_hint=None,
+            workdir=str(project), notebook_path=str(project / "example.ipynb"),
+            project_root=str(project), venv_python=str(python), network_timeout=15,
+            temp_dirs=temp_dirs,
+        )
+        installed = adapter.get_installed_packages(str(python))
+        assert installed is not None
+        if scenario == "conflict":
+            assert not result.installed
+            assert result.decision == "pip_install_failed"
+            assert "demoalpha" not in installed
+            assert "demobeta" not in installed
+        else:
+            assert result.installed
+            assert result.resolution_status is ResolutionStatus.DETECTED
+            assert installed["demobeta"] == ("2.0.0" if scenario == "inactive_marker" else "1.5.0")
+            assert result.evidence["pip_constraints"] == ([] if scenario == "inactive_marker" else ["demobeta<2"])
+    finally:
+        for directory in temp_dirs:
+            FsAdapter().cleanup_temp_dir(directory)
