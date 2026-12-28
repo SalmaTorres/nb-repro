@@ -754,7 +754,13 @@ class TestCliPrimaryAdapter:
 
         runner = CliRunner()
         app = cli.create_app(use_case_factory=lambda: mock_use_case)
-        result = runner.invoke(app, [str(nb_file), "--output-dir", str(out_dir), "--yes"])
+        result = runner.invoke(
+            app,
+            [
+                str(nb_file), "--output-dir", str(out_dir), "--project-root", str(tmp_path),
+                "--environment-file", "environment_py3.yml", "--yes",
+            ],
+        )
 
         assert result.exit_code == 0
         assert "permisos del usuario" in result.output.lower()
@@ -764,6 +770,8 @@ class TestCliPrimaryAdapter:
         assert kwargs["notebook_path"] == str(nb_file)
         assert kwargs["output_dir"] == str(out_dir)
         assert kwargs["safety_confirmed"] is True
+        assert kwargs["project_root"] == str(tmp_path)
+        assert kwargs["environment_file"] == "environment_py3.yml"
         assert isinstance(kwargs["config"], RuntimeConfig)
 
     def test_cli_interactive_confirmation_accepted_and_declined(self, tmp_path: Path) -> None:
@@ -890,6 +898,8 @@ class TestCliPrimaryAdapter:
                 str(target_dir),
                 "--output-dir",
                 str(out_dir),
+                "--environment-file",
+                "environment_py3.yml",
                 "--yes",
                 "--cell-timeout",
                 "45",
@@ -918,6 +928,7 @@ class TestCliPrimaryAdapter:
         assert cfg.max_workdir_bytes == 250 * 1024 * 1024
         assert cfg.rtol == 1e-4
         assert cfg.atol == 1e-7
+        assert mock_use_case.verify_target.call_args.kwargs["environment_file"] == "environment_py3.yml"
 
         # Empty or failing batch returns exit code 1
         mock_use_case.verify_target.return_value = BatchReport(

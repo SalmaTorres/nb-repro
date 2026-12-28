@@ -66,6 +66,8 @@ class ManifestSearchResult:
     detail: str = ""
     explicit_root_validation: ExplicitProjectRootValidation | None = None
     requirements_variants: tuple[Path, ...] = ()
+    environment_file_requested: str | None = None
+    selected_environment_file: Path | None = None
 
 
 class ManifestConstraintResolver:
@@ -100,6 +102,79 @@ class ManifestConstraintResolver:
 
     @staticmethod
     def find_project_manifest_root(
+        notebook_path: str,
+        project_root: str | None = None,
+        environment_file: str | None = None,
+    ) -> ManifestSearchResult:
+        """Find the project root and, when requested, select one Conda YAML file."""
+        search = ManifestConstraintResolver._find_project_manifest_root(
+            notebook_path, project_root
+        )
+        if environment_file is None:
+            return search
+        return ManifestConstraintResolver._select_environment_file(search, environment_file)
+
+    @staticmethod
+    def _select_environment_file(
+        search: ManifestSearchResult, environment_file: str
+    ) -> ManifestSearchResult:
+        requested = Path(environment_file)
+        if requested.suffix.lower() not in {".yml", ".yaml"}:
+            return replace(
+                search,
+                status=ManifestSearchStatus.INCOMPLETE,
+                detail=(
+                    "Selected environment file must have a .yml or .yaml extension: "
+                    f"{environment_file}"
+                ),
+                environment_file_requested=environment_file,
+            )
+        if search.root is None:
+            return replace(
+                search,
+                status=ManifestSearchStatus.INCOMPLETE,
+                detail=(
+                    f"Cannot select environment file {environment_file}: "
+                    "the project root could not be identified"
+                ),
+                environment_file_requested=environment_file,
+            )
+        try:
+            candidate = requested if requested.is_absolute() else search.root / requested
+            selected = candidate.resolve(strict=True)
+            if not selected.is_relative_to(search.root):
+                raise ValueError("selected file resolves outside the project root")
+            if not selected.is_file():
+                raise ValueError("selected path is not a file")
+        except (OSError, RuntimeError, ValueError) as exc:
+            return replace(
+                search,
+                status=ManifestSearchStatus.INCOMPLETE,
+                detail=f"Invalid selected environment file {environment_file}: {exc}",
+                environment_file_requested=environment_file,
+            )
+
+        selected_names = {"environment.yml", "environment.yaml"}
+        manifests = tuple(
+            path for path in search.manifests if path.name not in selected_names
+        )
+        manifests += (selected,)
+        status = (
+            ManifestSearchStatus.INCOMPLETE
+            if search.status is ManifestSearchStatus.INCOMPLETE
+            else ManifestSearchStatus.COMPLETE
+        )
+        return replace(
+            search,
+            status=status,
+            manifests=manifests,
+            detail=f"{search.detail}; selected environment file: {selected}",
+            environment_file_requested=environment_file,
+            selected_environment_file=selected,
+        )
+
+    @staticmethod
+    def _find_project_manifest_root(
         notebook_path: str, project_root: str | None = None
     ) -> ManifestSearchResult:
         """Find a .git boundary or use a caller supplied project root.
@@ -267,6 +342,12 @@ class ManifestConstraintResolver:
             "manifest_files": [str(path) for path in search.manifests],
             "requirements_variants": [str(path) for path in search.requirements_variants],
             "manifest_search_detail": search.detail,
+            "environment_file_requested": search.environment_file_requested,
+            "selected_environment_file": (
+                str(search.selected_environment_file)
+                if search.selected_environment_file is not None
+                else None
+            ),
         }
         if search.status is ManifestSearchStatus.INCOMPLETE:
             return ConstraintStatus.DEFERRED, None, {

@@ -269,11 +269,17 @@ class ReproducibilityOrchestrator:
         output_dir: str | None = None,
         report_filename: str = "report.json",
         project_root: str | None = None,
+        environment_file: str | None = None,
     ) -> DocumentReport:
         """Execute the reproducibility verification and Increment 2 dependency state machine."""
-        manifest_search_result = self._manifest_constraint_resolver.find_project_manifest_root(
-            notebook_path, project_root
-        )
+        if environment_file is None:
+            manifest_search_result = self._manifest_constraint_resolver.find_project_manifest_root(
+                notebook_path, project_root
+            )
+        else:
+            manifest_search_result = self._manifest_constraint_resolver.find_project_manifest_root(
+                notebook_path, project_root, environment_file
+            )
         validation = manifest_search_result.explicit_root_validation
         if validation is not None and validation.status is ExplicitProjectRootStatus.INVALID:
             raise ValueError(validation.detail)
@@ -435,7 +441,7 @@ class ReproducibilityOrchestrator:
 
                 if venv_dir is None or venv_python is None:
                     venv_dir = f"{copy_root}_venv"
-                    temp_dirs.append(venv_dir)   
+                    temp_dirs.append(venv_dir)
                     try:
                         venv_python = self._create_venv(
                             venv_dir,
@@ -850,6 +856,7 @@ class ReproducibilityOrchestrator:
         safety_confirmed: bool = False,
         output_dir: str | None = None,
         project_root: str | None = None,
+        environment_file: str | None = None,
     ) -> BatchReport:
         """Verify reproducibility of either a single .ipynb file or a directory of notebooks."""
         batch_started_at = _utc_now_iso()
@@ -862,6 +869,7 @@ class ReproducibilityOrchestrator:
                 output_dir=output_dir,
                 report_filename="report.json",
                 project_root=project_root,
+                environment_file=environment_file,
             )
             return self._build_batch_report(
                 target_path=target_path,
@@ -893,6 +901,53 @@ class ReproducibilityOrchestrator:
                 self._fs_port.write_batch_report(batch, output_dir)
             return batch
 
+        batch_project_root = project_root
+        if environment_file is not None:
+            searches = tuple(
+                self._manifest_constraint_resolver.find_project_manifest_root(
+                    path, project_root, environment_file
+                )
+                for path in notebook_paths
+            )
+            roots = {search.root for search in searches}
+            if len(roots) != 1 or None in roots:
+                detail = (
+                    "A batch using one --environment-file requires every notebook "
+                    "to belong to the same identified project root."
+                )
+                reports = tuple(
+                    DocumentReport(
+                        document_path=nb_path,
+                        safety_confirmed=safety_confirmed,
+                        initial_sha256="",
+                        final_sha256="",
+                        final_status=ExecutionStatus.FAILED,
+                        notes=(detail,),
+                        started_at=_utc_now_iso(),
+                        finished_at=_utc_now_iso(),
+                        effective_config=config,
+                    )
+                    for nb_path in notebook_paths
+                )
+                for idx, report in enumerate(reports, start=1):
+                    self._emit_report(
+                        report,
+                        output_dir,
+                        filename=f"report_{idx:03d}_{Path(report.document_path).stem}.json",
+                    )
+                batch = self._build_batch_report(
+                    target_path=target_path,
+                    safety_confirmed=safety_confirmed,
+                    reports=reports,
+                    config=config,
+                    notes=(detail,),
+                    started_at=batch_started_at,
+                )
+                if output_dir is not None:
+                    self._fs_port.write_batch_report(batch, output_dir)
+                return batch
+            batch_project_root = str(next(iter(roots)))
+
         reports_list: list[DocumentReport] = []
         for idx, nb_path in enumerate(notebook_paths, start=1):
             stem = Path(nb_path).stem
@@ -904,7 +959,8 @@ class ReproducibilityOrchestrator:
                     safety_confirmed=safety_confirmed,
                     output_dir=output_dir,
                     report_filename=report_filename,
-                    project_root=project_root,
+                    project_root=batch_project_root,
+                    environment_file=environment_file,
                 )
             except Exception as exc:  # noqa: BLE001
                 doc_report = DocumentReport(

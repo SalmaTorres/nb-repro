@@ -28,6 +28,7 @@ class ReproducibilityUseCase(Protocol):
         output_dir: str | None = None,
         report_filename: str = "report.json",
         project_root: str | None = None,
+        environment_file: str | None = None,
     ) -> DocumentReport:
         """Verify reproducibility of a single target notebook."""
         ...
@@ -39,6 +40,7 @@ class ReproducibilityUseCase(Protocol):
         safety_confirmed: bool = False,
         output_dir: str | None = None,
         project_root: str | None = None,
+        environment_file: str | None = None,
     ) -> BatchReport:
         """Verify reproducibility of a notebook file or a directory of notebooks."""
         ...

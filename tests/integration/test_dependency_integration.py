@@ -819,7 +819,9 @@ class TestDependencyIntegration:
         assert inconsistency.evidence["package_name"] == "future-only"
 
 
-@pytest.mark.parametrize("scenario", ["fresh", "preinstalled", "conflict", "inactive_marker"])
+@pytest.mark.parametrize(
+    "scenario", ["fresh", "preinstalled", "conflict", "inactive_marker", "selected_environment"]
+)
 def test_transitive_manifest_constraints(
     tmp_path: Path, local_pypi_server: dict, monkeypatch: pytest.MonkeyPatch, scenario: str
 ) -> None:
@@ -848,8 +850,19 @@ def test_transitive_manifest_constraints(
     monkeypatch.setenv("PIP_FIND_LINKS", str(wheels))
     project = tmp_path / "project"
     project.mkdir()
-    declaration = 'demobeta<2; python_version < "3.0"' if scenario == "inactive_marker" else "demobeta<2"
+    declaration = (
+        'demobeta<2; python_version < "3.0"'
+        if scenario == "inactive_marker"
+        else "demobeta<3" if scenario == "selected_environment" else "demobeta<2"
+    )
     (project / "requirements.txt").write_text(declaration + "\n", encoding="utf-8")
+    if scenario == "selected_environment":
+        (project / "environment.yml").write_text(
+            "dependencies: [demobeta=99]\n", encoding="utf-8"
+        )
+        (project / "environment_py3.yml").write_text(
+            "dependencies:\n  - pip:\n      - demobeta<2\n", encoding="utf-8"
+        )
     envdir = tmp_path / "venv"
     venv.EnvBuilder(with_pip=True).create(envdir)
     python = envdir / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
@@ -858,9 +871,15 @@ def test_transitive_manifest_constraints(
         setup.append(str(betas["2.0.0"]))
     subprocess.run(setup, check=True, capture_output=True, text=True)
     adapter = LocalEnvironmentAdapter()
+    resolver = ManifestConstraintResolver(adapter, UTF8ManifestTextReader())
+    search_result = resolver.find_project_manifest_root(
+        str(project / "example.ipynb"),
+        str(project),
+        "environment_py3.yml" if scenario == "selected_environment" else None,
+    )
     service = DependencyResolutionService(
         FsAdapter(), adapter, PyPIRegistryAdapter(local_pypi_server["base_url"] + "/pypi"),
-        ManifestConstraintResolver(adapter, UTF8ManifestTextReader()),
+        resolver,
     )
     temp_dirs: list[str] = []
     try:
@@ -869,6 +888,7 @@ def test_transitive_manifest_constraints(
             workdir=str(project), notebook_path=str(project / "example.ipynb"),
             project_root=str(project), venv_python=str(python), network_timeout=15,
             temp_dirs=temp_dirs,
+            manifest_search_result=search_result,
         )
         installed = adapter.get_installed_packages(str(python))
         assert installed is not None
@@ -881,7 +901,16 @@ def test_transitive_manifest_constraints(
             assert result.installed
             assert result.resolution_status is ResolutionStatus.DETECTED
             assert installed["demobeta"] == ("2.0.0" if scenario == "inactive_marker" else "1.5.0")
-            assert result.evidence["pip_constraints"] == ([] if scenario == "inactive_marker" else ["demobeta<2"])
+            if scenario == "inactive_marker":
+                assert result.evidence["pip_constraints"] == []
+            elif scenario == "selected_environment":
+                assert result.evidence["pip_constraints"] == ["demobeta<3", "demobeta<2"]
+                assert result.evidence["selected_environment_file"] == str(
+                    (project / "environment_py3.yml").resolve()
+                )
+                assert "demobeta=99" not in str(result.evidence)
+            else:
+                assert result.evidence["pip_constraints"] == ["demobeta<2"]
     finally:
         for directory in temp_dirs:
             FsAdapter().cleanup_temp_dir(directory)

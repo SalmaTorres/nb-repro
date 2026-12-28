@@ -919,6 +919,7 @@ def _run_manifest_dependency_attempt(
     metadata: Mapping[str, Any] | None = None,
     notebook_path: Path | None = None,
     project_root: Path | None = None,
+    environment_file: str | None = None,
 ) -> tuple[tuple[bool, Any, str | None], _MockEnv, _MockRegistry]:
     environment = env or _MockEnv()
     registry = _MockRegistry(
@@ -929,6 +930,15 @@ def _run_manifest_dependency_attempt(
         _MockFS(_sample_doc()), environment, _ScriptedKernel({}), registry_port=registry, cell_transformer=IPythonCellTransformer(), manifest_text_reader=UTF8ManifestTextReader()
     )
     failure = classify_error_output("ModuleNotFoundError", "No module named 'yaml'")
+    search_result = None
+    if environment_file is not None:
+        search_result = ManifestConstraintResolver(
+            environment, UTF8ManifestTextReader()
+        ).find_project_manifest_root(
+            str(notebook_path or project / "notebook.ipynb"),
+            str(project_root) if project_root is not None else None,
+            environment_file,
+        )
     temp_dirs: list[str] = []
     try:
         outcome = orchestrator._attempt_dependency_treatment(
@@ -941,6 +951,7 @@ def _run_manifest_dependency_attempt(
             attempted_modules=set(),
             temp_dirs=temp_dirs,
             project_root=str(project_root) if project_root is not None else None,
+            manifest_search_result=search_result,
         )
         return outcome, environment, registry
     finally:
@@ -1256,6 +1267,230 @@ class TestDependencyResolutionService:
 
 
 class TestManifestConstraintIntegration:
+    def test_batch_selected_environment_requires_one_common_project_root(self, tmp_path: Path) -> None:
+        first_root = tmp_path / "first"
+        second_root = tmp_path / "second"
+        first_nb = first_root / "notebooks" / "one.ipynb"
+        second_nb = second_root / "notebooks" / "two.ipynb"
+        (first_root / ".git").mkdir(parents=True)
+        (second_root / ".git").mkdir(parents=True)
+        first_nb.parent.mkdir(parents=True)
+        second_nb.parent.mkdir(parents=True)
+
+        class BatchFS(_MockFS):
+            def is_directory(self, path: str) -> bool:
+                return True
+
+            def discover_notebooks(
+                self, directory: str, exclude_dir: str | None = None
+            ) -> tuple[str, ...]:
+                return (str(first_nb), str(second_nb))
+
+        fs = BatchFS(_sample_doc())
+        env = _MockEnv()
+        kernel = _ScriptedKernel({})
+        orchestrator = ReproducibilityOrchestrator(
+            fs,
+            env,
+            kernel,
+            registry_port=_MockRegistry(),
+            cell_transformer=IPythonCellTransformer(),
+            manifest_text_reader=UTF8ManifestTextReader(),
+        )
+        batch = orchestrator.verify_target(
+            str(tmp_path),
+            RuntimeConfig(),
+            safety_confirmed=True,
+            environment_file="environment_py3.yml",
+        )
+        assert batch.failed_documents == 2
+        assert all(
+            "same identified project root" in report.notes[0]
+            for report in batch.document_reports
+        )
+        assert kernel.cycle == 0
+
+    def test_without_environment_file_keeps_automatic_manifest_behavior(self, tmp_path: Path) -> None:
+        (tmp_path / ".git").mkdir()
+        automatic = tmp_path / "environment.yml"
+        alternate = tmp_path / "environment_py3.yml"
+        automatic.write_text("dependencies: [python=3.12]\n", encoding="utf-8")
+        alternate.write_text("dependencies: [PyYAML=1]\n", encoding="utf-8")
+        resolver = ManifestConstraintResolver(_MockEnv(), UTF8ManifestTextReader())
+
+        search = resolver.find_project_manifest_root(str(tmp_path / "notebook.ipynb"))
+        status, _, evidence = resolver.resolve_declared_constraints(
+            str(tmp_path / "notebook.ipynb"), "PyYAML", "target-python", search_result=search
+        )
+        assert search.manifests == (automatic,)
+        assert search.environment_file_requested is None
+        assert search.selected_environment_file is None
+        assert status is ConstraintStatus.COMPATIBLE
+        assert evidence["conda_declarations"][0]["name"] == "python"
+        assert "PyYAML=1" not in str(evidence)
+
+    def test_selected_environment_file_combines_supported_manifests_and_excludes_other_yaml(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / ".git").mkdir()
+        requirements = tmp_path / "requirements.txt"
+        pyproject = tmp_path / "pyproject.toml"
+        automatic_environment = tmp_path / "environment.yml"
+        selected_environment = tmp_path / "environment_py3.yml"
+        other_environment = tmp_path / "environment-test.yaml"
+        requirements.write_text("PyYAML>=6\n", encoding="utf-8")
+        pyproject.write_text('[project]\ndependencies = ["PyYAML<7"]\n', encoding="utf-8")
+        automatic_environment.write_text("dependencies: [PyYAML=1]\n", encoding="utf-8")
+        selected_environment.write_text(
+            "dependencies:\n  - selected-conda-package=1\n  - pip:\n      - PyYAML!=6.0.1\n",
+            encoding="utf-8",
+        )
+        other_environment.write_text("dependencies: [PyYAML=2]\n", encoding="utf-8")
+
+        resolver = ManifestConstraintResolver(_MockEnv(), UTF8ManifestTextReader())
+        search = resolver.find_project_manifest_root(
+            str(tmp_path / "notebooks" / "example.ipynb"),
+            environment_file="environment_py3.yml",
+        )
+        assert search.status.value == "complete"
+        assert search.selected_environment_file == selected_environment.resolve()
+        assert search.environment_file_requested == "environment_py3.yml"
+        assert search.manifests == (requirements, pyproject, selected_environment.resolve())
+        assert automatic_environment not in search.manifests
+        assert other_environment not in search.manifests
+
+        status, specifier, evidence = resolver.resolve_declared_constraints(
+            str(tmp_path / "notebooks" / "example.ipynb"),
+            "PyYAML",
+            "target-python",
+            search_result=search,
+        )
+        assert status is ConstraintStatus.COMPATIBLE
+        assert set(specifier.split(",")) == {">=6", "<7", "!=6.0.1"}
+        assert evidence["selected_environment_file"] == str(selected_environment.resolve())
+        assert {item["source_file"] for item in evidence["conda_declarations"]} == {
+            str(selected_environment.resolve())
+        }
+
+    @pytest.mark.parametrize(
+        ("selection", "expected_detail"),
+        [
+            ("missing.yml", "Invalid selected environment file"),
+            ("environment.txt", "must have a .yml or .yaml extension"),
+            ("../outside/environment.yml", "outside the project root"),
+        ],
+    )
+    def test_invalid_selected_environment_file_defers_before_registry_or_install(
+        self, tmp_path: Path, selection: str, expected_detail: str
+    ) -> None:
+        project = tmp_path / "project"
+        project.mkdir()
+        (project / ".git").mkdir()
+        (project / "requirements.txt").write_text("PyYAML>=6\n", encoding="utf-8")
+        (project / "environment.yml").write_text(
+            "dependencies: [PyYAML=6]\n", encoding="utf-8"
+        )
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "environment.yml").write_text("dependencies: []\n", encoding="utf-8")
+
+        outcome, env, registry = _run_manifest_dependency_attempt(
+            project, environment_file=selection
+        )
+        assert outcome[0] is False
+        assert outcome[1].evidence["decision"] == "manifest_constraints_deferred"
+        assert outcome[1].evidence["manifest_search_status"] == "incomplete"
+        assert outcome[1].evidence["environment_file_requested"] == selection
+        assert expected_detail in outcome[1].evidence["manifest_search_detail"]
+        assert registry.queried_packages == []
+        assert registry.download_calls == []
+        assert env.install_calls == []
+
+    def test_external_environment_symlink_defers_without_fallback(self, tmp_path: Path) -> None:
+        project = tmp_path / "project"
+        project.mkdir()
+        (project / ".git").mkdir()
+        external = tmp_path / "outside.yml"
+        external.write_text("dependencies: []\n", encoding="utf-8")
+        link = project / "environment_py3.yml"
+        try:
+            link.symlink_to(external)
+        except OSError as exc:
+            pytest.skip(f"platform does not allow symlink creation: {exc}")
+        (project / "environment.yml").write_text("dependencies: [PyYAML=6]\n", encoding="utf-8")
+
+        outcome, env, registry = _run_manifest_dependency_attempt(
+            project, environment_file="environment_py3.yml"
+        )
+        assert outcome[0] is False
+        assert outcome[1].evidence["manifest_search_status"] == "incomplete"
+        assert "outside the project root" in outcome[1].evidence["manifest_search_detail"]
+        assert registry.queried_packages == []
+        assert registry.download_calls == []
+        assert env.install_calls == []
+
+    def test_selected_environment_pip_constraint_reaches_wheel_selection(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (tmp_path / ".git").mkdir()
+        (tmp_path / "environment.yml").write_text(
+            "dependencies: [PyYAML=1]\n", encoding="utf-8"
+        )
+        selected = tmp_path / "environment_py3.yml"
+        selected.write_text(
+            "dependencies:\n  - pip:\n      - PyYAML<6.0.3\n", encoding="utf-8"
+        )
+        metadata = _yaml_metadata()
+        release = metadata["releases"]["6.0.2"][0]
+        metadata["releases"]["6.0.3"] = [{
+            **release,
+            "filename": "PyYAML-6.0.3-py3-none-any.whl",
+            "url": "https://example.test/PyYAML-6.0.3-py3-none-any.whl",
+        }]
+        specifiers: list[str | None] = []
+
+        def capture_selection(*args: Any, **kwargs: Any) -> Any:
+            specifiers.append(kwargs["version_specifier"])
+            return select_compatible_wheel(*args, **kwargs)
+
+        monkeypatch.setattr(
+            "nb_repro.application.dependency_resolution.select_compatible_wheel",
+            capture_selection,
+        )
+        outcome, env, registry = _run_manifest_dependency_attempt(
+            tmp_path,
+            metadata=metadata,
+            project_root=tmp_path,
+            environment_file="environment_py3.yml",
+        )
+        assert specifiers == ["<6.0.3"]
+        assert outcome[0] is True
+        assert outcome[2] == "PyYAML==6.0.2"
+        assert outcome[1].evidence["selected_environment_file"] == str(selected.resolve())
+        assert registry.download_calls == [release["url"]]
+        assert len(env.install_calls) == 1
+
+    def test_selected_matching_conda_declaration_defers_without_pypi(self, tmp_path: Path) -> None:
+        (tmp_path / ".git").mkdir()
+        (tmp_path / "environment.yml").write_text(
+            "dependencies: [different-conda-package=1]\n", encoding="utf-8"
+        )
+        (tmp_path / "environment_py3.yml").write_text(
+            "dependencies: [PyYAML=6]\n", encoding="utf-8"
+        )
+        outcome, env, registry = _run_manifest_dependency_attempt(
+            tmp_path, environment_file="environment_py3.yml"
+        )
+        assert outcome[0] is False
+        assert outcome[1].evidence["decision"] == "manifest_constraints_deferred"
+        assert outcome[1].evidence["selected_environment_file"] == str(
+            (tmp_path / "environment_py3.yml").resolve()
+        )
+        assert outcome[1].evidence["conda_blocking_declarations"][0]["raw"] == "PyYAML=6"
+        assert registry.queried_packages == []
+        assert registry.download_calls == []
+        assert env.install_calls == []
+
     def test_conda_name_normalization_blocks_matching_distribution(self, tmp_path: Path) -> None:
         (tmp_path / "environment.yml").write_text("dependencies: [scikit_learn]\n", encoding="utf-8")
         env = _MockEnv()
