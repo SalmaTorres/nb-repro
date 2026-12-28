@@ -207,9 +207,6 @@ class JupyterKernelAdapter:
             self.shutdown()
             raise KernelExecutionError(f"Kernel startup error: {exc}") from exc
 
-    def _poll_channel_msg(self, getter: Any, timeout: float) -> dict[str, Any]:
-        return self._run_coro(getter(timeout=timeout))
-
     def execute_cell(
         self,
         cell: CodeCell,
@@ -289,7 +286,7 @@ class JupyterKernelAdapter:
             if shell_reply_received or not has_shell_channel:
                 return
             try:
-                shell_msg = self._poll_channel_msg(self._kc.get_shell_msg, poll_timeout)
+                shell_msg = self._run_coro(self._kc.get_shell_msg(timeout=poll_timeout))
             except (Empty, asyncio.TimeoutError, TimeoutError):
                 return
             if shell_msg.get("parent_header", {}).get("msg_id") != msg_id:
@@ -323,9 +320,8 @@ class JupyterKernelAdapter:
 
             if not iopub_idle:
                 try:
-                    msg = self._poll_channel_msg(
-                        self._kc.get_iopub_msg,
-                        min(remaining, 0.25),
+                    msg = self._run_coro(
+                        self._kc.get_iopub_msg(timeout=min(remaining, 0.25))
                     )
                 except (Empty, asyncio.TimeoutError, TimeoutError):
                     if not self._is_kernel_alive():

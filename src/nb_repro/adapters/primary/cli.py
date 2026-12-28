@@ -186,12 +186,8 @@ def create_app(
                     config=config,
                     safety_confirmed=safety_confirmed,
                     output_dir=str(output_dir),
-                    **({"project_root": str(project_root)} if project_root is not None else {}),
-                    **(
-                        {"environment_file": str(environment_file)}
-                        if environment_file is not None
-                        else {}
-                    ),
+                    project_root=str(project_root) if project_root is not None else None,
+                    environment_file=str(environment_file) if environment_file is not None else None,
                 )
                 typer.echo(
                     f"Lote procesado: {batch.matched_documents}/{batch.total_documents} coincidentes | "
@@ -208,12 +204,8 @@ def create_app(
                 config=config,
                 safety_confirmed=safety_confirmed,
                 output_dir=str(output_dir),
-                **({"project_root": str(project_root)} if project_root is not None else {}),
-                **(
-                    {"environment_file": str(environment_file)}
-                    if environment_file is not None
-                    else {}
-                ),
+                project_root=str(project_root) if project_root is not None else None,
+                environment_file=str(environment_file) if environment_file is not None else None,
             )
         except KeyboardInterrupt as exc:
             typer.echo("\nEjecución interrumpida por señal SIGINT.", err=True)

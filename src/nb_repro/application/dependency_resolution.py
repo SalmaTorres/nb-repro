@@ -314,13 +314,6 @@ class DependencyResolutionService:
                 },
             )
 
-        installer = getattr(self._env_port, "install_wheel_package", None)
-        if not callable(installer):
-            return self._result(
-                ResolutionStatus.UNRESOLVED,
-                "missing_installer",
-                "EnvironmentPort does not support wheel installation.",
-            )
         pip_constraints = constraint_evidence.get("pip_constraints", [])
         constraint_file = None
         if pip_constraints:
@@ -336,15 +329,12 @@ class DependencyResolutionService:
                     f"Could not write pip constraints: {exc}",
                     constraint_evidence,
                 )
-        if constraint_file is None:
-            installed_ok, install_err = installer(
-                venv_python, wheel_path, network_timeout=network_timeout
-            )
-        else:
-            installed_ok, install_err = installer(
-                venv_python, wheel_path, network_timeout=network_timeout,
-                constraint_file=constraint_file,
-            )
+        installed_ok, install_err = self._env_port.install_wheel_package(
+            venv_python,
+            wheel_path,
+            network_timeout=network_timeout,
+            constraint_file=constraint_file,
+        )
         if not installed_ok:
             return self._result(
                 ResolutionStatus.UNRESOLVED,

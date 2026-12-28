@@ -248,8 +248,7 @@ def _select_best_candidate(
         return (None, last_reason, last_detail)
 
     compatible.sort(key=lambda item: (item[0], item[1]))
-    best_rank, best_ver, best_exe = compatible[0]
-    _ = best_rank
+    _, best_ver, best_exe = compatible[0]
     return ((best_exe, best_ver), None, "")
 
 

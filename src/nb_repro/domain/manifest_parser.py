@@ -11,6 +11,7 @@ from typing import Iterable, Protocol
 
 import yaml
 from packaging.requirements import InvalidRequirement, Requirement
+from packaging.specifiers import Specifier, SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
@@ -296,6 +297,8 @@ class DependencyManifestParser:
                     included = self._resolve(include_value, path.parent)
                 except ValueError as exc:
                     notes.append(f"{path}:{number}: {exc}; inclusion ignored")
+                    issues.append(ManifestIssue(ManifestIssueKind.OMITTED_ENTRY, str(path), number, notes[-1]))
+                    incomplete[0] = True
                     continue
                 self._parse_requirements_file(
                     included, depth + 1, (*stack, path), seen, constraints, notes, incomplete, issues,
@@ -347,8 +350,6 @@ class _IntersectionClassification:
 
 def _classify_intersection(specifiers: Iterable[str]) -> _IntersectionClassification:
     """Classify conservatively: samples prove existence, never prove general emptiness."""
-    from packaging.specifiers import Specifier, SpecifierSet
-
     values = tuple(specifier for specifier in specifiers if specifier)
     # SpecifierSet treats arbitrary-equality specifiers as equal after parsing
     # their version operands. That loses the raw spelling required by `===`:
@@ -364,7 +365,7 @@ def _classify_intersection(specifiers: Iterable[str]) -> _IntersectionClassifica
         return _IntersectionClassification(ConstraintStatus.CONFLICT)
 
     combined = SpecifierSet(",".join(values))
-    stable = _find_stable_candidate(values)
+    stable = _find_candidate(values)
     if stable is not None:
         return _IntersectionClassification(ConstraintStatus.COMPATIBLE, str(stable))
 
@@ -384,11 +385,7 @@ def _classify_intersection(specifiers: Iterable[str]) -> _IntersectionClassifica
     return _IntersectionClassification(ConstraintStatus.INDETERMINATE)
 
 
-def _exact_pins(specifiers: object) -> tuple[Version, ...]:
-    from packaging.specifiers import SpecifierSet
-
-    if not isinstance(specifiers, SpecifierSet):
-        return ()
+def _exact_pins(specifiers: SpecifierSet) -> tuple[Version, ...]:
     pins: list[Version] = []
     for spec in specifiers:
         if spec.operator not in {"==", "==="} or "*" in spec.version:
@@ -402,11 +399,7 @@ def _exact_pins(specifiers: object) -> tuple[Version, ...]:
     return tuple(pins)
 
 
-def _find_accepted_exact_pin(specifiers: object, *, prerelease_only: bool) -> Version | None:
-    from packaging.specifiers import SpecifierSet
-
-    if not isinstance(specifiers, SpecifierSet):
-        return None
+def _find_accepted_exact_pin(specifiers: SpecifierSet, *, prerelease_only: bool) -> Version | None:
     for pin in _exact_pins(specifiers):
         if prerelease_only and not (pin.is_prerelease or pin.is_devrelease):
             continue
@@ -415,13 +408,7 @@ def _find_accepted_exact_pin(specifiers: object, *, prerelease_only: bool) -> Ve
     return None
 
 
-def _find_stable_candidate(specifiers: Iterable[str]) -> Version | None:
-    return _find_candidate(specifiers, stable_only=True)
-
-
-def _find_candidate(specifiers: Iterable[str], *, stable_only: bool) -> Version | None:
-    from packaging.specifiers import SpecifierSet
-
+def _find_candidate(specifiers: Iterable[str]) -> Version | None:
     values = tuple(specifiers)
     if not values:
         return Version("0")
@@ -442,8 +429,9 @@ def _find_candidate(specifiers: Iterable[str], *, stable_only: bool) -> Version 
             except InvalidVersion:
                 pass
         if version.post is not None:
+            epoch_prefix = f"{version.epoch}!" if version.epoch else ""
             try:
-                candidates.add(Version(f"{version.epoch}!{'.'.join(map(str, release))}.post{version.post + 1}" if version.epoch else f"{'.'.join(map(str, release))}.post{version.post + 1}"))
+                candidates.add(Version(f"{epoch_prefix}{'.'.join(map(str, release))}.post{version.post + 1}"))
             except InvalidVersion:
                 pass
         for index in range(min(len(release), 3)):
@@ -463,7 +451,7 @@ def _find_candidate(specifiers: Iterable[str], *, stable_only: bool) -> Version 
             nearby = Version(f"{version.epoch}!{nearby}")
         candidates.add(nearby)
     for candidate in sorted(candidates):
-        if stable_only and (candidate.is_prerelease or candidate.is_devrelease):
+        if candidate.is_prerelease or candidate.is_devrelease:
             continue
         if combined.contains(candidate, prereleases=True):
             return candidate

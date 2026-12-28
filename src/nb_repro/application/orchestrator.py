@@ -25,7 +25,6 @@ from nb_repro.domain.interpreter_selector import (
     CellTransformer,
     ValidationResult,
     select_compatible_interpreter,
-    validate_notebook,
 )
 from nb_repro.domain.manifest_parser import ManifestTextReader
 from nb_repro.domain.models import (
@@ -178,41 +177,23 @@ class ReproducibilityOrchestrator:
         if output_dir is not None:
             self._fs_port.write_report(report, output_dir, filename=filename)
 
+    def _safe_directory_sha256(self, directory: str) -> str:
+        try:
+            return self._fs_port.compute_directory_sha256(directory)
+        except OSError:
+            return ""
+
     def _validate_and_select_interpreter(self, doc: NotebookDoc) -> tuple[ValidationResult, str | None]:
         host_version = self._env_port.get_host_python_version()
-        discover_candidates = getattr(self._env_port, "discover_python_candidates", None)
-        if callable(discover_candidates):
-            candidates = discover_candidates(None)
-            validation = select_compatible_interpreter(
-                doc,
-                available_interpreters=candidates,
-                host_version=host_version,
-                allow_host_fallback=False,
-                cell_transformer=self._cell_transformer,
-            )
-            if validation.selected_executable is not None:
-                return validation, validation.selected_executable
-            return validation, None
-
-        validation = validate_notebook(
-            doc, host_version=host_version, cell_transformer=self._cell_transformer
+        candidates = self._env_port.discover_python_candidates(None)
+        validation = select_compatible_interpreter(
+            doc,
+            available_interpreters=candidates,
+            host_version=host_version,
+            allow_host_fallback=False,
+            cell_transformer=self._cell_transformer,
         )
-        interpreters = self._env_port.discover_python_interpreters(
-            validation.detected_python_version
-        )
-        return validation, (interpreters[0] if interpreters else None)
-
-    def _create_venv(
-        self,
-        venv_dir: str,
-        python_executable: str | None,
-        network_timeout: float,
-    ) -> str:
-        return self._env_port.create_isolated_venv(
-            venv_dir,
-            python_executable=python_executable,
-            network_timeout=network_timeout,
-        )
+        return validation, validation.selected_executable
 
     def _attempt_dependency_treatment(
         self,
@@ -272,14 +253,9 @@ class ReproducibilityOrchestrator:
         environment_file: str | None = None,
     ) -> DocumentReport:
         """Execute the reproducibility verification and Increment 2 dependency state machine."""
-        if environment_file is None:
-            manifest_search_result = self._manifest_constraint_resolver.find_project_manifest_root(
-                notebook_path, project_root
-            )
-        else:
-            manifest_search_result = self._manifest_constraint_resolver.find_project_manifest_root(
-                notebook_path, project_root, environment_file
-            )
+        manifest_search_result = self._manifest_constraint_resolver.find_project_manifest_root(
+            notebook_path, project_root, environment_file
+        )
         validation = manifest_search_result.explicit_root_validation
         if validation is not None and validation.status is ExplicitProjectRootStatus.INVALID:
             raise ValueError(validation.detail)
@@ -293,10 +269,7 @@ class ReproducibilityOrchestrator:
             source_dir = str(project_source)
             notebook_relative_dir = Path(notebook_path).resolve().parent.relative_to(project_source)
 
-        try:
-            initial_sha256 = self._fs_port.compute_directory_sha256(source_dir)
-        except OSError:
-            initial_sha256 = ""
+        initial_sha256 = self._safe_directory_sha256(source_dir)
 
         try:
             doc = self._fs_port.read_notebook(notebook_path)
@@ -325,7 +298,7 @@ class ReproducibilityOrchestrator:
         validation, selected_python = self._validate_and_select_interpreter(doc)
 
         if not validation.is_valid:
-            final_sha256 = self._fs_port.compute_directory_sha256(source_dir)
+            final_sha256 = self._safe_directory_sha256(source_dir)
             report = DocumentReport(
                 document_path=notebook_path,
                 safety_confirmed=safety_confirmed,
@@ -350,7 +323,7 @@ class ReproducibilityOrchestrator:
             return report
 
         if not safety_confirmed:
-            final_sha256 = self._fs_port.compute_directory_sha256(source_dir)
+            final_sha256 = self._safe_directory_sha256(source_dir)
             report = DocumentReport(
                 document_path=notebook_path,
                 safety_confirmed=False,
@@ -370,7 +343,7 @@ class ReproducibilityOrchestrator:
         try:
             self._fs_port.validate_workdir_size(source_dir, config.max_workdir_bytes)
         except WorkdirLimitError as exc:
-            final_sha256 = self._fs_port.compute_directory_sha256(source_dir)
+            final_sha256 = self._safe_directory_sha256(source_dir)
             report = DocumentReport(
                 document_path=notebook_path,
                 safety_confirmed=safety_confirmed,
@@ -443,7 +416,7 @@ class ReproducibilityOrchestrator:
                     venv_dir = f"{copy_root}_venv"
                     temp_dirs.append(venv_dir)
                     try:
-                        venv_python = self._create_venv(
+                        venv_python = self._env_port.create_isolated_venv(
                             venv_dir,
                             python_executable=selected_python,
                             network_timeout=config.network_timeout,
@@ -758,15 +731,20 @@ class ReproducibilityOrchestrator:
                     except Exception:  # noqa: BLE001
                         cleanup_failures += 1
 
-        final_sha256 = self._fs_port.compute_directory_sha256(source_dir)
+        final_sha256 = self._safe_directory_sha256(source_dir)
         notes: list[str] = []
         if cleanup_failures:
             notes.append(
                 "One or more temporary directories could not be removed "
                 "after all cleanup attempts."
             )
-        integrity_ok = final_sha256 == initial_sha256
-        if not integrity_ok:
+        hashes_available = bool(initial_sha256) and bool(final_sha256)
+        integrity_ok = hashes_available and final_sha256 == initial_sha256
+        if not hashes_available:
+            notes.append(
+                "Integrity check failed: could not compute directory SHA-256 for integrity verification."
+            )
+        elif not integrity_ok:
             notes.append(
                 "Integrity check failed: original directory SHA-256 changed during execution."
             )

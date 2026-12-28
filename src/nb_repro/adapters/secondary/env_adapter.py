@@ -27,19 +27,6 @@ class IpykernelProbeStatus(StrEnum):
     TIMEOUT = "timeout"
 
 
-def _coerce_ipykernel_status(result: IpykernelProbeStatus | bool) -> IpykernelProbeStatus:
-    """Normalize explicit probe enum or legacy boolean test stubs into IpykernelProbeStatus."""
-    if isinstance(result, IpykernelProbeStatus):
-        return result
-    if isinstance(result, bool):
-        return (
-            IpykernelProbeStatus.AVAILABLE
-            if result
-            else IpykernelProbeStatus.UNAVAILABLE
-        )
-    raise TypeError(f"Unexpected _has_ipykernel result: {result!r}")
-
-
 def _raise_ipykernel_verification_timeout(
     stage: str,
     install_attempts: list[tuple[str, str]],
@@ -266,17 +253,13 @@ class LocalEnvironmentAdapter:
             if version is None or version[0] != 3 or version[1] < _MIN_KERNEL_PYTHON[1]:
                 continue
 
-            if target_version is not None:
-                if version[:2] != target_version[:2]:
-                    continue
-                exact_minor_rank = 0
-            else:
-                exact_minor_rank = 0
+            if target_version is not None and version[:2] != target_version[:2]:
+                continue
 
-            compatible.append((exact_minor_rank, version, str(path_obj)))
+            compatible.append((version, str(path_obj)))
 
-        compatible.sort(key=lambda item: (item[0], item[1]))
-        return tuple((item[2], item[1]) for item in compatible)
+        compatible.sort(key=lambda item: item[0])
+        return tuple((item[1], item[0]) for item in compatible)
 
     def discover_python_interpreters(
         self,
@@ -294,7 +277,6 @@ class LocalEnvironmentAdapter:
         """Create an isolated venv with ipykernel available and return its Python path."""
         venv_path = Path(venv_dir)
         if python_executable is None:
-            base_exe = getattr(sys, "_base_executable", None) or sys.executable
             try:
                 venv.create(venv_path, with_pip=True, system_site_packages=False)
             except subprocess.CalledProcessError:
@@ -311,7 +293,7 @@ class LocalEnvironmentAdapter:
         if not venv_python.is_file():
             raise KernelExecutionError(f"Isolated venv Python not found at {venv_python}")
 
-        initial_status = _coerce_ipykernel_status(self._has_ipykernel(str(venv_python)))
+        initial_status = self._has_ipykernel(str(venv_python))
         if initial_status is IpykernelProbeStatus.AVAILABLE:
             return str(venv_python)
         if initial_status is IpykernelProbeStatus.TIMEOUT:
@@ -360,7 +342,7 @@ class LocalEnvironmentAdapter:
             install_errors.append(("offline", msg))
             install_attempts.append(("offline", msg))
 
-        offline_status = _coerce_ipykernel_status(self._has_ipykernel(str(venv_python)))
+        offline_status = self._has_ipykernel(str(venv_python))
         if offline_status is IpykernelProbeStatus.AVAILABLE:
             return str(venv_python)
         if offline_status is IpykernelProbeStatus.TIMEOUT:
@@ -404,7 +386,7 @@ class LocalEnvironmentAdapter:
                 install_errors.append(("online", msg))
                 install_attempts.append(("online", msg))
 
-            online_status = _coerce_ipykernel_status(self._has_ipykernel(str(venv_python)))
+            online_status = self._has_ipykernel(str(venv_python))
             if online_status is IpykernelProbeStatus.AVAILABLE:
                 return str(venv_python)
             if online_status is IpykernelProbeStatus.TIMEOUT:

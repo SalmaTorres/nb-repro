@@ -22,7 +22,6 @@ from nb_repro.application.manifest_constraint_resolver import (
     ManifestConstraintResolver,
 )
 
-TEST_NOTEBOOK_PATH = str(Path(__file__).resolve().parents[2] / "nb.ipynb")
 from nb_repro.adapters.secondary import pypi_adapter
 from nb_repro.adapters.secondary.pypi_adapter import PyPIRegistryAdapter
 from nb_repro.domain.dependency_manager import (
@@ -49,6 +48,8 @@ from nb_repro.domain.models import (
     RuntimeConfig,
 )
 from nb_repro.domain.manifest_parser import ConstraintStatus
+
+TEST_NOTEBOOK_PATH = str(Path(__file__).resolve().parents[2] / "nb.ipynb")
 
 
 class TestExceptionClassifier:
@@ -751,7 +752,6 @@ class _MockEnv:
             "platform_system": "Windows",
             "platform_version": "test",
             "python_full_version": "3.12.0",
-            "platform_version": "test",
             "python_version": "3.12",
             "sys_platform": "win32",
             "extra": "",
@@ -955,8 +955,6 @@ def _run_manifest_dependency_attempt(
         )
         return outcome, environment, registry
     finally:
-        import shutil
-
         for temp_dir in temp_dirs:
             shutil.rmtree(temp_dir, ignore_errors=True)
 
@@ -1142,8 +1140,6 @@ class TestDependencyResolutionService:
             assert env.install_calls == []
             assert len(temp_dirs) == 1
         finally:
-            import shutil
-
             for directory in temp_dirs:
                 shutil.rmtree(directory, ignore_errors=True)
 
@@ -1206,8 +1202,6 @@ class TestDependencyResolutionService:
                 assert env.install_calls == []
                 assert temp_dirs == []
         finally:
-            import shutil
-
             for directory in temp_dirs:
                 shutil.rmtree(directory, ignore_errors=True)
 
@@ -1260,8 +1254,6 @@ class TestDependencyResolutionService:
             if failure_stage != "install":
                 assert env.install_calls == []
         finally:
-            import shutil
-
             for directory in temp_dirs:
                 shutil.rmtree(directory, ignore_errors=True)
 

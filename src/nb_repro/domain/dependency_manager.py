@@ -296,8 +296,7 @@ def select_compatible_wheel(
                 info_version = Version(str(info["version"]))
         except InvalidVersion:
             info_version = None
-        raw_info_req = info.get("requires_python")
-        info_req_py = raw_info_req
+        info_req_py = info.get("requires_python")
     tag_rank_map = {tag: idx for idx, tag in enumerate(supported_tags)}
     canonical_pkg = canonicalize_name(package_name)
 
@@ -442,8 +441,6 @@ def select_compatible_wheel(
             reason = "no_compatible_wheel"
         elif valid_wheels == 0 and saw_source and not invalid_metadata:
             reason = "source_distribution_only"
-        elif valid_wheels == 0 and not saw_any_file and not invalid_metadata:
-            reason = "release_without_usable_files"
         else:
             reason = "release_without_usable_files"
         return WheelSelectionResult(

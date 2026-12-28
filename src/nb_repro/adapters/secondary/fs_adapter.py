@@ -10,8 +10,6 @@ import stat
 import tempfile
 import time
 from collections.abc import Mapping
-from dataclasses import fields, is_dataclass
-from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -33,21 +31,6 @@ from nb_repro.domain.models import (
 EXCLUDED_DIRS: frozenset[str] = frozenset(
     {".git", ".venv", "venv", "__pycache__", ".ipynb_checkpoints"}
 )
-
-
-def _to_json_compatible(value: Any) -> Any:
-    if is_dataclass(value) and not isinstance(value, type):
-        return {
-            field_info.name: _to_json_compatible(getattr(value, field_info.name))
-            for field_info in fields(value)
-        }
-    if isinstance(value, StrEnum):
-        return value.value
-    if isinstance(value, Mapping):
-        return {str(k): _to_json_compatible(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple, frozenset, set)):
-        return [_to_json_compatible(item) for item in value]
-    return value
 
 
 def _to_plain_python(value: Any) -> Any:
@@ -320,7 +303,7 @@ class FsAdapter:
         except BaseException as copy_error:
             if dest_dir is None:
                 try:
-                    shutil.rmtree(dst)
+                    shutil.rmtree(dst, onexc=_handle_remove_readonly)
                 except OSError as cleanup_error:
                     copy_error.add_note(f"Could not remove temporary copy {dst}: {cleanup_error}")
             raise
@@ -415,7 +398,7 @@ class FsAdapter:
         out_dir = Path(output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
         dest_path = out_dir / filename
-        payload = _to_json_compatible(report)
+        payload = report.to_dict()
         return self._write_json_atomically(payload, dest_path)
 
     def write_batch_report(
@@ -428,7 +411,7 @@ class FsAdapter:
         out_dir = Path(output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
         dest_path = out_dir / filename
-        payload = _to_json_compatible(report)
+        payload = report.to_dict()
         return self._write_json_atomically(payload, dest_path)
 
     def cleanup_temp_dir(self, path: str, delete_retries: int = 3) -> bool:
@@ -480,6 +463,3 @@ class FsAdapter:
                         f"{temp_path}: {cleanup_error}"
                     )
             raise
-
-
-FsNotebookAdapter = FsAdapter

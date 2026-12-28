@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -54,7 +55,6 @@ class TestFsAdapter:
 
     def test_implements_filesystem_port_and_hashes_deterministically(self, tmp_path: Path) -> None:
         adapter = FsAdapter()
-        assert isinstance(adapter, object)
         # Structural Protocol check via attribute usage
         port: FileSystemPort = adapter
 
@@ -137,7 +137,7 @@ class TestFsAdapter:
         (target / "file.txt").write_text("hi", encoding="utf-8")
 
         attempts = {"count": 0}
-        real_rmtree = __import__("shutil").rmtree
+        real_rmtree = shutil.rmtree
 
         def flaky_rmtree(path: Path, **kwargs: object) -> None:
             attempts["count"] += 1

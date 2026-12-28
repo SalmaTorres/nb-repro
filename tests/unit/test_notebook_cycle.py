@@ -1,5 +1,6 @@
 """Tests for a single notebook execution and comparison."""
 
+import time
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -8,7 +9,6 @@ import pytest
 from nb_repro.application import notebook_cycle
 from nb_repro.application.notebook_cycle import NotebookCycleExecutor
 from nb_repro.domain.models import (
-    CellOutput,
     CodeCell,
     ExecutionStatus,
     KernelExecutionError,
@@ -100,7 +100,6 @@ def test_document_deadline_exhaustion_propagates(monkeypatch: pytest.MonkeyPatch
 def test_kernel_errors_propagate_unchanged(error: Exception) -> None:
     kernel = RecordingKernel(error)
     doc = NotebookDoc(cells=(CodeCell(id="a", index=0, source="pass"),))
-    import time
 
     with pytest.raises(type(error)) as raised:
         NotebookCycleExecutor(kernel).execute(

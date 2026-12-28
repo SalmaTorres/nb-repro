@@ -86,7 +86,11 @@ def test_create_venv_uses_selected_executable(monkeypatch, tmp_path):
     selected.touch()
     calls = []
     monkeypatch.setattr(env_adapter.subprocess, "run", lambda cmd, **kwargs: calls.append(cmd))
-    monkeypatch.setattr(LocalEnvironmentAdapter, "_has_ipykernel", staticmethod(lambda _exe: True))
+    monkeypatch.setattr(
+        LocalEnvironmentAdapter,
+        "_has_ipykernel",
+        staticmethod(lambda _exe: IpykernelProbeStatus.AVAILABLE),
+    )
     venv_dir = tmp_path / "kernel-venv"
     venv_python = env_adapter._venv_python_path(venv_dir)
     venv_python.parent.mkdir(parents=True)
@@ -201,7 +205,11 @@ def _prepare_venv_test(
 def test_ipykernel_install_uses_selected_interpreters_pip_resolver(
     tmp_path, monkeypatch, network_timeout, expected_process_timeout
 ):
-    has_results = iter([False, False, True])
+    has_results = iter([
+        IpykernelProbeStatus.UNAVAILABLE,
+        IpykernelProbeStatus.UNAVAILABLE,
+        IpykernelProbeStatus.AVAILABLE,
+    ])
     selected, venv_dir, venv_python, calls = _prepare_venv_test(
         tmp_path, monkeypatch, has_results,
         pip_results=((1, "no cached wheel"), (0, "installed compatible release")),
@@ -264,7 +272,11 @@ def test_ipykernel_install_uses_selected_interpreters_pip_resolver(
 def test_ipykernel_install_classifies_pip_failure(
     tmp_path, monkeypatch, offline_error, online_error, expected_code, expected_detail
 ):
-    has_results = iter([False, False, False])
+    has_results = iter([
+        IpykernelProbeStatus.UNAVAILABLE,
+        IpykernelProbeStatus.UNAVAILABLE,
+        IpykernelProbeStatus.UNAVAILABLE,
+    ])
     selected, venv_dir, _venv_python, calls = _prepare_venv_test(
         tmp_path, monkeypatch, has_results,
         pip_results=(
@@ -288,7 +300,11 @@ def test_ipykernel_install_timeout_is_classified_as_network_error(tmp_path, monk
     selected, venv_dir, _venv_python, _calls = _prepare_venv_test(
         tmp_path,
         monkeypatch,
-        iter([False, False, False]),
+        iter([
+            IpykernelProbeStatus.UNAVAILABLE,
+            IpykernelProbeStatus.UNAVAILABLE,
+            IpykernelProbeStatus.UNAVAILABLE,
+        ]),
         pip_results=((1, "no cached wheel"), ("timeout", "")),
     )
 
@@ -303,7 +319,13 @@ def test_ipykernel_install_timeout_is_classified_as_network_error(tmp_path, monk
 
 def test_ipykernel_install_does_not_copy_host_packages(tmp_path, monkeypatch):
     selected, venv_dir, _venv_python, calls = _prepare_venv_test(
-        tmp_path, monkeypatch, iter([False, False, False]),
+        tmp_path,
+        monkeypatch,
+        iter([
+            IpykernelProbeStatus.UNAVAILABLE,
+            IpykernelProbeStatus.UNAVAILABLE,
+            IpykernelProbeStatus.UNAVAILABLE,
+        ]),
         pip_results=(
             (1, "no cached wheel"),
             (1, "No matching distribution found for ipykernel"),
@@ -320,7 +342,6 @@ def test_ipykernel_install_does_not_copy_host_packages(tmp_path, monkeypatch):
         adapter.create_isolated_venv(str(venv_dir), str(selected), network_timeout=2)
 
     assert len([command for command, _kwargs in calls if "install" in command]) == 2
-    assert not hasattr(adapter, "_provision_ipykernel_closure_from_host")
 
 @pytest.mark.parametrize(
     ("network_timeout", "expected_pip_timeout", "expected_process_timeout"),

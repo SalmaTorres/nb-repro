@@ -84,7 +84,7 @@ class FakeFileSystemPort:
 
     def validate_workdir_size(self, directory: str, max_workdir_bytes: int) -> int:
         if self.workdir_size_bytes > max_workdir_bytes:
-            raise ValueError("Exceeds max_workdir_bytes")
+            raise WorkdirLimitError("Exceeds max_workdir_bytes")
         return self.workdir_size_bytes
 
     def create_isolated_copy(self, source_dir: str, dest_dir: str | None = None) -> str:
@@ -344,26 +344,6 @@ class TestOrchestratorStateMachine:
 
         assert [item.cell_index for item in findings] == [1, 2, 3, 4]
 
-    def test_create_venv_forwards_contract_arguments(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        fs = FakeFileSystemPort(_sample_valid_doc())
-        env = FakeEnvironmentPort(fs_port=fs)
-        calls: list[tuple[str, str | None, float]] = []
-
-        def create_venv(venv_dir: str, python_executable: str | None, network_timeout: float) -> str:
-            calls.append((venv_dir, python_executable, network_timeout))
-            return "/isolated/bin/python"
-
-        monkeypatch.setattr(env, "create_isolated_venv", create_venv)
-        orchestrator = ReproducibilityOrchestrator(
-            fs_port=fs, env_port=env, kernel_port=FakeKernelPort(),
-            cell_transformer=IPythonCellTransformer(), manifest_text_reader=UTF8ManifestTextReader(),
-        )
-
-        result = orchestrator._create_venv("/isolated", "/target/python", 3.5)
-
-        assert result == "/isolated/bin/python"
-        assert calls == [("/isolated", "/target/python", 3.5)]
-
     def test_nominal_flow_matches_creates_copy_venv_and_cleans_up(self) -> None:
         doc = _sample_valid_doc()
         fs = FakeFileSystemPort(doc, dir_sha256="initial_sha")
@@ -400,7 +380,7 @@ class TestOrchestratorStateMachine:
     ) -> None:
         searches = []
 
-        def no_root(notebook_path, project_root=None):
+        def no_root(notebook_path, project_root=None, environment_file=None):
             searches.append((notebook_path, project_root))
             return ManifestSearchResult(ManifestSearchStatus.INCOMPLETE, detail="No project root")
 
@@ -817,7 +797,6 @@ class TestOrchestratorStateMachine:
             and "ipykernel_install_network_error" in note
             for note in report.notes
         )
-        assert len(fs.written_reports) == 1
         assert len(fs.written_reports) == 1
         assert fs.active_temp_dirs == set()
         assert kernel.start_calls == []
