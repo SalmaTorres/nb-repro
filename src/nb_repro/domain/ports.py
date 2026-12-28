@@ -65,6 +65,10 @@ class FileSystemPort(Protocol):
         """Discover .ipynb files inside directory deterministically, excluding output/VCS/venv dirs."""
         ...
 
+    def list_project_files(self, directory: str) -> tuple[str, ...]:
+        """List relative POSIX paths of regular non-symlink files inside directory, excluding VCS/env/cache dirs."""
+        ...
+
     def compute_file_sha256(self, path: str) -> str:
         """Compute the SHA-256 hex digest of a single file."""
         ...

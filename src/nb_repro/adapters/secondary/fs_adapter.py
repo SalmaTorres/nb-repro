@@ -170,6 +170,50 @@ class FsAdapter:
         discovered.sort(key=lambda item: item[0])
         return tuple(item[1] for item in discovered)
 
+    def list_project_files(self, directory: str) -> tuple[str, ...]:
+        """List sorted relative POSIX paths of regular non-symlink files inside directory."""
+        root = Path(directory)
+        if root.is_symlink():
+            raise OSError("Symbolic links are not supported in the working directory.")
+        if not root.exists():
+            raise FileNotFoundError(f"Directory not found: {directory}")
+        if not root.is_dir():
+            raise NotADirectoryError(f"Path is not a directory: {directory}")
+
+        resolved_root = root.resolve()
+        files: list[str] = []
+
+        def _raise_walk_error(exc: OSError) -> None:
+            raise exc
+
+        for current_root, dir_names, file_names in os.walk(
+            root, followlinks=False, onerror=_raise_walk_error
+        ):
+            current_path = Path(current_root)
+            filtered_dirs: list[str] = []
+            for d in sorted(dir_names):
+                if d in EXCLUDED_DIRS:
+                    continue
+                candidate_dir = current_path / d
+                if candidate_dir.is_symlink():
+                    continue
+                filtered_dirs.append(d)
+            dir_names[:] = filtered_dirs
+
+            for file_name in sorted(file_names):
+                if file_name in EXCLUDED_DIRS:
+                    continue
+                file_path = current_path / file_name
+                if file_path.is_symlink() or not file_path.is_file():
+                    continue
+                resolved_file = file_path.resolve()
+                if not resolved_file.is_relative_to(resolved_root):
+                    continue
+                files.append(file_path.relative_to(root).as_posix())
+
+        files.sort()
+        return tuple(files)
+
     def compute_file_sha256(self, path: str) -> str:
         """Compute SHA-256 hex digest of a single file using chunked reads."""
         file_path = Path(path)

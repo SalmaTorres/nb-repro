@@ -28,15 +28,18 @@ _NON_INSTALLABLE_IMPORT_PATTERNS = (
     "cannot open shared object file",
     "dynamic module does not define",
 )
-_RESOURCE_ERROR_NAMES = frozenset(
+_NON_TREATABLE_RESOURCE_ERROR_NAMES = frozenset(
     {
-        "FileNotFoundError",
         "OSError",
         "IOError",
         "IsADirectoryError",
         "NotADirectoryError",
         "PermissionError",
     }
+)
+_FILE_NOT_FOUND_SUFFIX_RE = re.compile(r":\s*['\"]([^'\"]+)['\"]\s*$")
+_FILE_DOES_NOT_EXIST_RE = re.compile(
+    r"^File\s+(?:b)?['\"]([^'\"]+)['\"]\s+does not exist\.?$"
 )
 _EXECUTION_STATE_ERROR_NAMES = frozenset({"NameError", "UnboundLocalError"})
 
@@ -54,6 +57,8 @@ class ClassifiedFailure:
     missing_module: str | None = None
     top_module: str | None = None
     optional_package_hint: str | None = None
+    treatable_resource: bool = False
+    missing_resource: str | None = None
     reason: str = ""
 
     def to_inconsistency(
@@ -76,6 +81,8 @@ class ClassifiedFailure:
             evidence["top_module"] = self.top_module
         if self.optional_package_hint is not None:
             evidence["optional_package_hint"] = self.optional_package_hint
+        if self.missing_resource is not None:
+            evidence["missing_resource"] = self.missing_resource
         if extra_evidence:
             evidence.update(extra_evidence)
 
@@ -95,6 +102,19 @@ def _clean_text(raw: str | None) -> str:
     if not raw:
         return ""
     return _ANSI_RE.sub("", raw).strip()
+
+
+def _extract_missing_resource_path(clean_val: str) -> str | None:
+    """Extract a quoted resource path from standard FileNotFoundError messages."""
+    if not clean_val:
+        return None
+    for pattern in (_FILE_NOT_FOUND_SUFFIX_RE, _FILE_DOES_NOT_EXIST_RE):
+        match = pattern.search(clean_val)
+        if match:
+            candidate = match.group(1)
+            if candidate and "\x00" not in candidate:
+                return candidate
+    return None
 
 
 def classify_error_output(
@@ -209,7 +229,20 @@ def classify_error_output(
             reason="non_installable_import_error",
         )
 
-    if clean_name in _RESOURCE_ERROR_NAMES:
+    if clean_name == "FileNotFoundError":
+        missing_resource = _extract_missing_resource_path(clean_val)
+        if missing_resource is not None:
+            return ClassifiedFailure(
+                category=InconsistencyCategory.RESOURCE,
+                ename=clean_name,
+                evalue=clean_val,
+                cell_id=cell_id,
+                cell_index=cell_index,
+                treatable_dependency=False,
+                treatable_resource=True,
+                missing_resource=missing_resource,
+                reason="missing_resource_path",
+            )
         return ClassifiedFailure(
             category=InconsistencyCategory.RESOURCE,
             ename=clean_name,
@@ -217,7 +250,20 @@ def classify_error_output(
             cell_id=cell_id,
             cell_index=cell_index,
             treatable_dependency=False,
-            reason="deferred_to_resource_manager",
+            treatable_resource=False,
+            reason="unparseable_resource_error",
+        )
+
+    if clean_name in _NON_TREATABLE_RESOURCE_ERROR_NAMES:
+        return ClassifiedFailure(
+            category=InconsistencyCategory.RESOURCE,
+            ename=clean_name,
+            evalue=clean_val,
+            cell_id=cell_id,
+            cell_index=cell_index,
+            treatable_dependency=False,
+            treatable_resource=False,
+            reason="non_treatable_resource_error",
         )
 
     if clean_name in _EXECUTION_STATE_ERROR_NAMES:
