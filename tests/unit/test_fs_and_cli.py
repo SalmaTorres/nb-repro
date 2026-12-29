@@ -846,6 +846,31 @@ class TestCliPrimaryAdapter:
 
         mock_use_case.verify_notebook.assert_not_called()
 
+    @pytest.mark.parametrize(
+        ("option", "value", "field"),
+        (
+            ("--cell-timeout", "nan", "cell_timeout"),
+            ("--doc-timeout", "nan", "doc_timeout"),
+            ("--network-timeout", "nan", "network_timeout"),
+            ("--rtol", "nan", "rtol"),
+            ("--atol", "nan", "atol"),
+        ),
+    )
+    def test_cli_nonfinite_numeric_config_is_reported_as_argument_error(
+        self, tmp_path: Path, option: str, value: str, field: str
+    ) -> None:
+        nb_file = tmp_path / "demo.ipynb"
+        nb_file.write_text("{}", encoding="utf-8")
+        mock_use_case = MagicMock()
+        runner = CliRunner()
+        app = cli.create_app(use_case_factory=lambda: mock_use_case)
+
+        result = runner.invoke(app, [str(nb_file), option, value, "--yes"])
+
+        assert result.exit_code == 2
+        assert field in result.output
+        mock_use_case.verify_notebook.assert_not_called()
+
     def test_cli_internal_error_returns_3(self, tmp_path: Path) -> None:
         nb_file = tmp_path / "demo.ipynb"
         nb_file.write_text("{}", encoding="utf-8")

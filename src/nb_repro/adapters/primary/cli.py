@@ -98,7 +98,7 @@ def create_app(
         max_workspace_mb: float = typer.Option(
             500.0,
             "--max-workspace-mb",
-            help="Tamaño máximo permitido del directorio de trabajo en megabytes.",
+            help="Tamaño máximo del directorio de trabajo en MiB (1 MiB = 1024 × 1024 bytes).",
         ),
         rtol: float = typer.Option(
             1e-5,

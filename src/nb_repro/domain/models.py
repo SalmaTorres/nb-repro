@@ -6,6 +6,7 @@ This module has zero I/O, network, subprocess, or third-party dependencies.
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, fields, is_dataclass
 from enum import StrEnum
@@ -356,12 +357,18 @@ class RuntimeConfig:
     atol: float = 1e-8
 
     def __post_init__(self) -> None:
+        if not math.isfinite(self.cell_timeout):
+            raise ValueError("cell_timeout must be finite.")
         if self.cell_timeout <= 0:
             raise ValueError("cell_timeout must be > 0.")
+        if not math.isfinite(self.doc_timeout):
+            raise ValueError("doc_timeout must be finite.")
         if self.doc_timeout <= 0:
             raise ValueError("doc_timeout must be > 0.")
         if self.max_retries < 0:
             raise ValueError("max_retries must be >= 0.")
+        if not math.isfinite(self.network_timeout):
+            raise ValueError("network_timeout must be finite.")
         if self.network_timeout <= 0:
             raise ValueError("network_timeout must be > 0.")
         if self.max_workdir_bytes <= 0:
@@ -370,8 +377,12 @@ class RuntimeConfig:
             raise ValueError("max_output_bytes must be > 0.")
         if self.delete_retries < 0:
             raise ValueError("delete_retries must be >= 0.")
+        if not math.isfinite(self.rtol):
+            raise ValueError("rtol must be finite.")
         if self.rtol < 0:
             raise ValueError("rtol must be >= 0.")
+        if not math.isfinite(self.atol):
+            raise ValueError("atol must be finite.")
         if self.atol < 0:
             raise ValueError("atol must be >= 0.")
 
@@ -382,7 +393,7 @@ class RuntimeConfig:
 
     @property
     def max_workspace_mb(self) -> float:
-        """Workspace size limit expressed in megabytes (MiB)."""
+        """Workspace size limit expressed in mebibytes (MiB; 1 MiB = 1024² bytes)."""
         return self.max_workdir_bytes / (1024 * 1024)
 
     def to_dict(self) -> dict[str, Any]:

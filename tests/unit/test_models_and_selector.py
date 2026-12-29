@@ -146,6 +146,31 @@ class TestDomainPurityAndModels:
         with pytest.raises(ValueError):
             RuntimeConfig(atol=-1e-9)
 
+    @pytest.mark.parametrize(
+        "field", ("cell_timeout", "doc_timeout", "network_timeout", "rtol", "atol")
+    )
+    @pytest.mark.parametrize("value", (float("nan"), float("inf"), float("-inf")))
+    def test_runtime_config_rejects_nonfinite_timeouts_and_tolerances(
+        self, field: str, value: float
+    ) -> None:
+        with pytest.raises(ValueError, match=field):
+            RuntimeConfig(**{field: value})
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        (
+            ("cell_timeout", 0.5),
+            ("doc_timeout", 1.5),
+            ("network_timeout", 2.5),
+            ("rtol", 0.0),
+            ("atol", 0.0),
+        ),
+    )
+    def test_runtime_config_accepts_finite_timeouts_and_tolerances(
+        self, field: str, value: float
+    ) -> None:
+        assert getattr(RuntimeConfig(**{field: value}), field) == value
+
     def test_inconsistency_model_and_base_model_serialization(self) -> None:
         assert Notebook is NotebookDoc
         assert Celda is CodeCell
