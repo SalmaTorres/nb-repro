@@ -37,6 +37,7 @@ from nb_repro.domain.models import (
     Inconsistency,
     InconsistencyCategory,
     KernelExecutionError,
+    MatchMethod,
     NotebookDoc,
     NotebookReadError,
     ResolutionStatus,
@@ -369,6 +370,8 @@ class ReproducibilityOrchestrator:
         temp_dirs: list[str] = []
         attempted_modules: set[str] = set()
         pending_dependency: tuple[ClassifiedFailure, Inconsistency] | None = None
+        pending_resource: tuple[ClassifiedFailure, Inconsistency, str] | None = None
+        pending_resource_doc: NotebookDoc | None = None
         last_comparison: ComparisonResult | None = None
         cleaned_dirs: set[str] = set()
         venv_dir: str | None = None
@@ -383,7 +386,11 @@ class ReproducibilityOrchestrator:
 
                 # Allow one additional cycle only to verify a successfully
                 # installed dependency.
-                if attempt > max_diagnostic_cycles and pending_dependency is None:
+                if (
+                    attempt > max_diagnostic_cycles
+                    and pending_dependency is None
+                    and pending_resource is None
+                ):
                     break
 
                 if time.monotonic() >= doc_deadline:
@@ -442,8 +449,9 @@ class ReproducibilityOrchestrator:
                 should_retry_after_cleanup = False
 
                 try:
+                    cycle_doc = pending_resource_doc or doc
                     comparison = self._notebook_cycle_executor.execute(
-                        doc=doc,
+                        doc=cycle_doc,
                         venv_python=venv_python,
                         workdir=workdir,
                         env=clean_env,
@@ -556,6 +564,111 @@ class ReproducibilityOrchestrator:
 
                         pending_dependency = None
 
+                    if pending_resource is not None:
+                        pending_failure, pending_inc, replacement_reference = pending_resource
+                        resource_cell_result = next(
+                            (
+                                result
+                                for result in comparison.cell_results
+                                if result.index == pending_failure.cell_index
+                                and (
+                                    pending_failure.cell_id is None
+                                    or result.cell_id == pending_failure.cell_id
+                                )
+                            ),
+                            None,
+                        )
+
+                        verified_status = ResolutionStatus.UNRESOLVED
+                        verification_detail = (
+                            "Resource correction could not be verified; the original "
+                            "inconsistency remains unresolved."
+                        )
+                        if resource_cell_result is not None and (
+                            resource_cell_result.status is ExecutionStatus.MATCHED
+                            or (
+                                resource_cell_result.status is ExecutionStatus.MISMATCHED
+                                and resource_cell_result.match_method is not MatchMethod.UNMATCHED
+                            )
+                        ):
+                            verified_status = ResolutionStatus.RESOLVED
+                            verification_detail = (
+                                "Resource correction verified after re-execution: "
+                                "the original cell no longer fails."
+                            )
+                        elif (
+                            resource_cell_result is not None
+                            and resource_cell_result.status is ExecutionStatus.FAILED
+                        ):
+                            error_output = next(
+                                (
+                                    output
+                                    for output in resource_cell_result.executed_outputs
+                                    if output.output_type == "error"
+                                ),
+                                None,
+                            )
+                            if error_output is not None:
+                                current_failure = classify_error_output(
+                                    error_output.ename,
+                                    error_output.evalue,
+                                    cell_id=resource_cell_result.cell_id,
+                                    cell_index=resource_cell_result.index,
+                                )
+                                same_missing_resource: bool | None = None
+                                if (
+                                    current_failure.category is InconsistencyCategory.RESOURCE
+                                    and current_failure.missing_resource is not None
+                                ):
+                                    try:
+                                        observed_path = Path(current_failure.missing_resource)
+                                        if not observed_path.is_absolute():
+                                            observed_path = Path(workdir) / observed_path
+                                        expected_path = Path(workdir) / replacement_reference
+                                        same_missing_resource = (
+                                            observed_path.resolve() == expected_path.resolve()
+                                        )
+                                    except (OSError, RuntimeError, ValueError):
+                                        same_missing_resource = None
+                                elif current_failure.category is not InconsistencyCategory.RESOURCE:
+                                    same_missing_resource = False
+
+                                if same_missing_resource is True:
+                                    verification_detail = (
+                                        "Resource correction remains unresolved: the "
+                                        "corrected resource path still fails during re-execution."
+                                    )
+                                elif same_missing_resource is False:
+                                    verified_status = ResolutionStatus.RESOLVED
+                                    verification_detail = (
+                                        "Resource correction verified after re-execution: "
+                                        "the original resource access error disappeared."
+                                    )
+
+                        updated_resource_inc = replace(
+                            pending_inc,
+                            resolution_status=verified_status,
+                            detail=verification_detail,
+                        )
+                        all_inconsistencies = [
+                            updated_resource_inc if item is pending_inc else item
+                            for item in all_inconsistencies
+                        ]
+                        cycles = [
+                            replace(
+                                cycle,
+                                inconsistencies=tuple(
+                                    updated_resource_inc if item is pending_inc else item
+                                    for item in cycle.inconsistencies
+                                ),
+                            )
+                            if any(item is pending_inc for item in cycle.inconsistencies)
+                            else cycle
+                            for cycle in cycles
+                        ]
+                        pending_resource = None
+                        pending_resource_doc = None
+
                     classified_inconsistency: Inconsistency | None = None
 
                     if comparison.exact_match:
@@ -611,7 +724,7 @@ class ReproducibilityOrchestrator:
                         ):
                             resource_cell = next(
                                 (
-                                    cell for cell in doc.cells
+                                    cell for cell in cycle_doc.cells
                                     if cell.index == classified_failure.cell_index
                                 ),
                                 None,
@@ -627,9 +740,12 @@ class ReproducibilityOrchestrator:
                                     workdir=workdir,
                                     copy_root=copy_root,
                                 )
+                                resource_prepared = resource_result.prepared
                                 resource_evidence = resource_result.evidence
                                 resource_detail = resource_result.detail
                             else:
+                                resource_result = None
+                                resource_prepared = False
                                 resource_evidence = {
                                     "resource_status": "inconclusive",
                                     "decision": "resource_reference_unavailable",
@@ -643,7 +759,39 @@ class ReproducibilityOrchestrator:
                                 detail=resource_detail,
                                 extra_evidence=resource_evidence,
                             )
-                            should_retry_after_cleanup = attempt < max_diagnostic_cycles
+                            if (
+                                resource_prepared
+                                and resource_result is not None
+                                and resource_result.updated_cell is not None
+                                and resource_result.replacement_reference is not None
+                                and attempt <= max_diagnostic_cycles
+                            ):
+                                updated_cell = resource_result.updated_cell
+                                pending_resource_doc = replace(
+                                    cycle_doc,
+                                    cells=tuple(
+                                        updated_cell
+                                        if cell.index == updated_cell.index
+                                        and cell.id == updated_cell.id
+                                        else cell
+                                        for cell in cycle_doc.cells
+                                    ),
+                                    all_cells=tuple(
+                                        updated_cell
+                                        if cell.index == updated_cell.index
+                                        and cell.id == updated_cell.id
+                                        else cell
+                                        for cell in cycle_doc.all_cells
+                                    ),
+                                )
+                                pending_resource = (
+                                    classified_failure,
+                                    classified_inconsistency,
+                                    resource_result.replacement_reference,
+                                )
+                                should_retry_after_cleanup = True
+                            else:
+                                should_retry_after_cleanup = False
                         elif classified_failure is not None:
                             extra_ev = (
                                 {"decision": "max_retries_exhausted"}

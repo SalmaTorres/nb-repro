@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from nb_repro.domain.comparator import ComparisonResult
 from nb_repro.domain.exception_classifier import classify_error_output
 from nb_repro.adapters.secondary import kernel_adapter
 from nb_repro.adapters.secondary.env_adapter import LocalEnvironmentAdapter
@@ -28,6 +29,7 @@ from nb_repro.domain.models import (
     SkipReason,
     CellResult,
     InconsistencyCategory,
+    MatchMethod,
     ResolutionStatus,
     WorkdirLimitError,
 )
@@ -262,6 +264,38 @@ def _sample_valid_doc() -> NotebookDoc:
     )
 
 
+def _resource_failure(cell: CodeCell, cycle: int, resource_path: str) -> CodeCell:
+    return CodeCell(
+        id=cell.id,
+        index=cell.index,
+        source=cell.source,
+        execution_count=1,
+        outputs=(
+            CellOutput(
+                output_type="error",
+                ename="FileNotFoundError",
+                evalue=(
+                    "[Errno 2] No such file or directory: "
+                    f"'/tmp/fake_copy_{cycle}/{resource_path}'"
+                ),
+            ),
+        ),
+    )
+
+
+def _resource_doc(cells: tuple[CodeCell, ...]) -> NotebookDoc:
+    return NotebookDoc(
+        path="/repo/demo.ipynb",
+        cells=cells,
+        all_cells=cells,
+        metadata={
+            "kernelspec": {"name": "python3", "language": "python"},
+            "language_info": {"name": "python", "version": "3.12.4"},
+        },
+        sha256="nb_resource_sha",
+    )
+
+
 class TestOrchestratorStateMachine:
     """Verify nominal flow, skip flow, controlled-exception restart, and cleanup."""
 
@@ -391,33 +425,12 @@ class TestOrchestratorStateMachine:
 
     def test_resource_diagnostic_is_attached_without_resolving_original_failure(self) -> None:
         source = 'open("Data/core/Batting.csv")'
-        doc = NotebookDoc(
-            path="/repo/demo.ipynb",
-            cells=(CodeCell(id="resource-cell", index=0, source=source),),
-            metadata={
-                "kernelspec": {"name": "python3", "language": "python"},
-                "language_info": {"name": "python", "version": "3.12.4"},
-            },
-            sha256="nb_resource_sha",
-        )
+        cell = CodeCell(id="resource-cell", index=0, source=source)
+        doc = _resource_doc((cell,))
 
-        def fail_on_resource(_cycle: int, cell: CodeCell) -> CodeCell:
-            return CodeCell(
-                id=cell.id,
-                index=cell.index,
-                source=cell.source,
-                execution_count=1,
-                outputs=(
-                    CellOutput(
-                        output_type="error",
-                        ename="FileNotFoundError",
-                        evalue=(
-                            "[Errno 2] No such file or directory: "
-                            "'/tmp/fake_copy_1/Data/core/Batting.csv'"
-                        ),
-                    ),
-                ),
-            )
+        def fail_on_resource(cycle: int, cell: CodeCell) -> CodeCell:
+            path = "Data/core/Batting.csv" if cycle == 1 else "data/core/Batting.csv"
+            return _resource_failure(cell, cycle, path)
 
         fs = FakeFileSystemPort(
             doc,
@@ -447,6 +460,264 @@ class TestOrchestratorStateMachine:
         assert inconsistency.evidence["matched_project_path"] == "data/core/Batting.csv"
         assert inconsistency.evidence["replacement_reference"] == "data/core/Batting.csv"
         assert inconsistency.resolution_status is ResolutionStatus.UNRESOLVED
+        assert len(kernel.start_calls) == 2
+        assert kernel.executed_calls[1][1].source == 'open("data/core/Batting.csv")'
+        assert doc.cells[0].source == source
+
+    def test_relocated_resource_is_applied_and_resolved_after_verification(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        source = 'open("Data/core/Batting.csv")'
+        resource_cell = CodeCell(id="resource-cell", index=0, source=source)
+        later_cell = CodeCell(id="later-cell", index=1, source="print('later')")
+        doc = _resource_doc((resource_cell, later_cell))
+
+        def fail_resource_then_find_new_error(cycle: int, cell: CodeCell) -> CodeCell:
+            if cycle == 1 and cell.index == 0:
+                return _resource_failure(cell, cycle, "Data/core/Batting.csv")
+            if cycle == 2 and cell.index == 1:
+                return CodeCell(
+                    id=cell.id,
+                    index=cell.index,
+                    source=cell.source,
+                    outputs=(
+                        CellOutput(
+                            output_type="error",
+                            ename="NameError",
+                            evalue="name 'later_value' is not defined",
+                        ),
+                    ),
+                )
+            return cell
+
+        fs = FakeFileSystemPort(doc, project_files=("data/core/Batting.csv",))
+        env = FakeEnvironmentPort(fs_port=fs)
+        kernel = FakeKernelPort(cell_handler=fail_resource_then_find_new_error)
+        orchestrator = ReproducibilityOrchestrator(
+            fs_port=fs,
+            env_port=env,
+            kernel_port=kernel,
+            cell_transformer=IPythonCellTransformer(),
+            manifest_text_reader=UTF8ManifestTextReader(),
+        )
+        execution_docs: list[NotebookDoc] = []
+        original_execute = orchestrator._notebook_cycle_executor.execute
+
+        def capture_execute(
+            doc: NotebookDoc,
+            venv_python: str,
+            workdir: str,
+            env: Mapping[str, str],
+            config: RuntimeConfig,
+            doc_deadline: float,
+        ):
+            execution_docs.append(doc)
+            return original_execute(
+                doc=doc,
+                venv_python=venv_python,
+                workdir=workdir,
+                env=env,
+                config=config,
+                doc_deadline=doc_deadline,
+            )
+
+        monkeypatch.setattr(orchestrator._notebook_cycle_executor, "execute", capture_execute)
+        report = orchestrator.verify_notebook(
+            notebook_path=doc.path,
+            config=RuntimeConfig(max_retries=0),
+            safety_confirmed=True,
+        )
+
+        assert len(execution_docs) == 2
+        assert execution_docs[1].cells[0].source == 'open("data/core/Batting.csv")'
+        assert execution_docs[1].all_cells[0].source == 'open("data/core/Batting.csv")'
+        assert doc.cells[0].source == source
+        assert doc.all_cells[0].source == source
+        resource_inconsistency = next(
+            item for item in report.inconsistencies
+            if item.category is InconsistencyCategory.RESOURCE
+        )
+        assert resource_inconsistency.resolution_status is ResolutionStatus.RESOLVED
+        cycle_resource_inconsistency = next(
+            item for item in report.cycles[0].inconsistencies
+            if item.category is InconsistencyCategory.RESOURCE
+        )
+        assert cycle_resource_inconsistency.resolution_status is ResolutionStatus.RESOLVED
+        assert any(
+            item.category is InconsistencyCategory.EXECUTION_STATE
+            and item.cell_index == 1
+            for item in report.inconsistencies
+        ), report.inconsistencies
+
+    def test_resource_verification_timeout_keeps_inconsistency_unresolved(self) -> None:
+        cell = CodeCell(
+            id="resource-cell",
+            index=0,
+            source='open("Data/core/Batting.csv")',
+        )
+        doc = _resource_doc((cell,))
+
+        def fail_then_timeout(cycle: int, current_cell: CodeCell) -> CodeCell:
+            if cycle == 1:
+                return _resource_failure(current_cell, cycle, "Data/core/Batting.csv")
+            raise TimeoutError("resource verification timed out")
+
+        fs = FakeFileSystemPort(doc, project_files=("data/core/Batting.csv",))
+        env = FakeEnvironmentPort(fs_port=fs)
+        kernel = FakeKernelPort(cell_handler=fail_then_timeout)
+        orchestrator = ReproducibilityOrchestrator(
+            fs_port=fs,
+            env_port=env,
+            kernel_port=kernel,
+            cell_transformer=IPythonCellTransformer(),
+            manifest_text_reader=UTF8ManifestTextReader(),
+        )
+
+        report = orchestrator.verify_notebook(
+            notebook_path=doc.path,
+            config=RuntimeConfig(max_retries=0),
+            safety_confirmed=True,
+        )
+
+        resource_inconsistency = next(
+            item for item in report.inconsistencies
+            if item.category is InconsistencyCategory.RESOURCE
+        )
+        assert resource_inconsistency.resolution_status is ResolutionStatus.UNRESOLVED
+        assert len(kernel.start_calls) == 2
+        assert doc.cells[0].source == 'open("Data/core/Batting.csv")'
+
+    def test_unmatched_mismatched_resource_verification_stays_unresolved(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        cell = CodeCell(
+            id="resource-cell",
+            index=0,
+            source='open("Data/core/Batting.csv")',
+        )
+        doc = _resource_doc((cell,))
+
+        def fail_resource(cycle: int, current_cell: CodeCell) -> CodeCell:
+            return _resource_failure(current_cell, cycle, "Data/core/Batting.csv")
+
+        fs = FakeFileSystemPort(doc, project_files=("data/core/Batting.csv",))
+        env = FakeEnvironmentPort(fs_port=fs)
+        kernel = FakeKernelPort(cell_handler=fail_resource)
+        orchestrator = ReproducibilityOrchestrator(
+            fs_port=fs,
+            env_port=env,
+            kernel_port=kernel,
+            cell_transformer=IPythonCellTransformer(),
+            manifest_text_reader=UTF8ManifestTextReader(),
+        )
+        original_execute = orchestrator._notebook_cycle_executor.execute
+        execute_calls = 0
+
+        def execute_with_unmatched_result(
+            doc: NotebookDoc,
+            venv_python: str,
+            workdir: str,
+            env: Mapping[str, str],
+            config: RuntimeConfig,
+            doc_deadline: float,
+        ) -> ComparisonResult:
+            nonlocal execute_calls
+            execute_calls += 1
+            if execute_calls == 1:
+                return original_execute(
+                    doc=doc,
+                    venv_python=venv_python,
+                    workdir=workdir,
+                    env=env,
+                    config=config,
+                    doc_deadline=doc_deadline,
+                )
+            return ComparisonResult(
+                cell_results=(
+                    CellResult(
+                        cell_id="resource-cell",
+                        index=0,
+                        status=ExecutionStatus.MISMATCHED,
+                        matched=False,
+                        match_method=MatchMethod.UNMATCHED,
+                        executed_outputs=(),
+                    ),
+                ),
+                total_cells=1,
+                matched_cells=0,
+                mismatched_cells=1,
+                failed_cells=0,
+                match_rate=0.0,
+                exact_match=False,
+            )
+
+        monkeypatch.setattr(
+            orchestrator._notebook_cycle_executor,
+            "execute",
+            execute_with_unmatched_result,
+        )
+        report = orchestrator.verify_notebook(
+            notebook_path=doc.path,
+            config=RuntimeConfig(max_retries=0),
+            safety_confirmed=True,
+        )
+
+        resource_inconsistency = next(
+            item for item in report.inconsistencies
+            if item.category is InconsistencyCategory.RESOURCE
+        )
+        assert resource_inconsistency.resolution_status is ResolutionStatus.UNRESOLVED
+        cycle_resource_inconsistency = next(
+            item for item in report.cycles[0].inconsistencies
+            if item.category is InconsistencyCategory.RESOURCE
+        )
+        assert cycle_resource_inconsistency.resolution_status is ResolutionStatus.UNRESOLVED
+
+    @pytest.mark.parametrize(
+        ("source", "project_files", "expected_status"),
+        (
+            ('open("Data/core/Batting.csv")', (), "not_found"),
+            (
+                'open("Data/core/Batting.csv")',
+                ("data/core/Batting.csv", "DATA/core/Batting.csv"),
+                "ambiguous",
+            ),
+            ('open(path)', ("data/core/Batting.csv",), "inconclusive"),
+        ),
+    )
+    def test_non_relocated_resource_does_not_apply_correction(
+        self,
+        source: str,
+        project_files: tuple[str, ...],
+        expected_status: str,
+    ) -> None:
+        cell = CodeCell(id="resource-cell", index=0, source=source)
+        doc = _resource_doc((cell,))
+
+        def fail_on_resource(cycle: int, current_cell: CodeCell) -> CodeCell:
+            return _resource_failure(current_cell, cycle, "Data/core/Batting.csv")
+
+        fs = FakeFileSystemPort(doc, project_files=project_files)
+        env = FakeEnvironmentPort(fs_port=fs)
+        kernel = FakeKernelPort(cell_handler=fail_on_resource)
+        orchestrator = ReproducibilityOrchestrator(
+            fs_port=fs,
+            env_port=env,
+            kernel_port=kernel,
+            cell_transformer=IPythonCellTransformer(),
+            manifest_text_reader=UTF8ManifestTextReader(),
+        )
+
+        report = orchestrator.verify_notebook(
+            notebook_path=doc.path,
+            config=RuntimeConfig(max_retries=2),
+            safety_confirmed=True,
+        )
+
+        assert report.inconsistencies[0].evidence["resource_status"] == expected_status
+        assert report.inconsistencies[0].resolution_status is ResolutionStatus.UNRESOLVED
+        assert len(kernel.start_calls) == 1
+        assert kernel.executed_calls[0][1].source == source
         assert doc.cells[0].source == source
 
     def test_unidentified_root_copies_notebook_directory(
