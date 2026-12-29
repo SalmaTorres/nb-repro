@@ -51,10 +51,14 @@ class FakeFileSystemPort:
         doc: NotebookDoc,
         dir_sha256: str = "dir_hash_v1",
         docs_by_path: dict[str, NotebookDoc | Exception] | None = None,
+        project_files: tuple[str, ...] = (),
+        project_scan_error: OSError | None = None,
     ) -> None:
         self.doc = doc
         self.docs_by_path = docs_by_path or {}
         self.dir_sha256 = dir_sha256
+        self.project_files = project_files
+        self.project_scan_error = project_scan_error
         self.workdir_size_bytes = 128
         self.created_copies: list[str] = []
         self.active_temp_dirs: set[str] = set()
@@ -75,6 +79,11 @@ class FakeFileSystemPort:
 
     def compute_file_sha256(self, path: str) -> str:
         return self.doc.sha256 or "file_hash"
+
+    def list_project_files(self, directory: str) -> tuple[str, ...]:
+        if self.project_scan_error is not None:
+            raise self.project_scan_error
+        return self.project_files
 
     def compute_directory_manifest(self, directory: str) -> dict[str, str]:
         return {"demo.ipynb": self.compute_file_sha256(directory)}
@@ -374,6 +383,66 @@ class TestOrchestratorStateMachine:
         assert fs.active_temp_dirs == set()
         assert len(fs.written_reports) == 1
         assert fs.written_reports[0][1] == "/out"
+
+    def test_resource_diagnostic_is_attached_without_resolving_original_failure(self) -> None:
+        source = 'open("Data/core/Batting.csv")'
+        doc = NotebookDoc(
+            path="/repo/demo.ipynb",
+            cells=(CodeCell(id="resource-cell", index=0, source=source),),
+            metadata={
+                "kernelspec": {"name": "python3", "language": "python"},
+                "language_info": {"name": "python", "version": "3.12.4"},
+            },
+            sha256="nb_resource_sha",
+        )
+
+        def fail_on_resource(_cycle: int, cell: CodeCell) -> CodeCell:
+            return CodeCell(
+                id=cell.id,
+                index=cell.index,
+                source=cell.source,
+                execution_count=1,
+                outputs=(
+                    CellOutput(
+                        output_type="error",
+                        ename="FileNotFoundError",
+                        evalue=(
+                            "[Errno 2] No such file or directory: "
+                            "'/tmp/fake_copy_1/Data/core/Batting.csv'"
+                        ),
+                    ),
+                ),
+            )
+
+        fs = FakeFileSystemPort(
+            doc,
+            project_files=("data/core/Batting.csv",),
+        )
+        env = FakeEnvironmentPort(fs_port=fs)
+        kernel = FakeKernelPort(cell_handler=fail_on_resource)
+        orchestrator = ReproducibilityOrchestrator(
+            fs_port=fs,
+            env_port=env,
+            kernel_port=kernel,
+            cell_transformer=IPythonCellTransformer(),
+            manifest_text_reader=UTF8ManifestTextReader(),
+        )
+
+        report = orchestrator.verify_notebook(
+            notebook_path=doc.path,
+            config=RuntimeConfig(max_retries=0),
+            safety_confirmed=True,
+        )
+
+        inconsistency = report.inconsistencies[0]
+        assert inconsistency.category is InconsistencyCategory.RESOURCE
+        assert inconsistency.manifestation.startswith("FileNotFoundError:")
+        assert inconsistency.evidence["evalue"].endswith("Data/core/Batting.csv'")
+        assert inconsistency.evidence["resource_status"] == "relocated"
+        assert inconsistency.evidence["matched_project_path"] == "data/core/Batting.csv"
+        assert inconsistency.evidence["replacement_reference"] == "data/core/Batting.csv"
+        assert inconsistency.resolution_status is ResolutionStatus.UNRESOLVED
+        assert doc.cells[0].source == source
 
     def test_unidentified_root_copies_notebook_directory(
         self, tmp_path, monkeypatch: pytest.MonkeyPatch

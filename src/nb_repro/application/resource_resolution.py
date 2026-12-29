@@ -29,7 +29,7 @@ class ResourceResolutionResult:
     def prepared(self) -> bool:
         """Return True only when a candidate cell rewrite was safely prepared."""
         return (
-            self.status is ResourceMatchStatus.PREPARED
+            self.status is ResourceMatchStatus.RELOCATED
             and self.updated_cell is not None
         )
 
@@ -53,10 +53,15 @@ class ResourceResolutionService:
             project_files = self._fs_port.list_project_files(copy_root)
         except OSError as exc:
             return ResourceResolutionResult(
-                status=ResourceMatchStatus.NON_TREATABLE,
+                status=ResourceMatchStatus.INCONCLUSIVE,
                 decision="project_scan_failed",
                 detail=f"Could not inspect isolated project copy {copy_root!r}: {exc}",
-                evidence={"decision": "project_scan_failed", "error": str(exc)},
+                evidence={
+                    "resource_status": ResourceMatchStatus.INCONCLUSIVE.value,
+                    "decision": "project_scan_failed",
+                    "missing_resource": missing_resource,
+                    "error": str(exc),
+                },
             )
 
         match = prepare_resource_correction(
@@ -68,6 +73,7 @@ class ResourceResolutionService:
         )
 
         evidence: dict[str, object] = {
+            "resource_status": match.status.value,
             "decision": match.decision,
             "missing_resource": missing_resource,
         }
@@ -82,7 +88,7 @@ class ResourceResolutionService:
 
         updated_cell = (
             replace(cell, source=match.updated_source)
-            if match.status is ResourceMatchStatus.PREPARED and match.updated_source is not None
+            if match.status is ResourceMatchStatus.RELOCATED and match.updated_source is not None
             else None
         )
 

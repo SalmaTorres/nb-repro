@@ -14,6 +14,7 @@ from nb_repro.application.manifest_constraint_resolver import (
     ManifestSearchResult,
 )
 from nb_repro.application.notebook_cycle import NotebookCycleExecutor
+from nb_repro.application.resource_resolution import ResourceResolutionService
 
 from nb_repro.domain.comparator import ComparisonResult
 from nb_repro.domain.exception_classifier import (
@@ -158,6 +159,7 @@ class ReproducibilityOrchestrator:
         self._kernel_port = kernel_port
         self._cell_transformer = cell_transformer
         self._notebook_cycle_executor = NotebookCycleExecutor(kernel_port)
+        self._resource_resolution_service = ResourceResolutionService(fs_port)
         self._registry_port = registry_port
         self._manifest_constraint_resolver = ManifestConstraintResolver(env_port, manifest_text_reader)
         self._dependency_resolution_service = (
@@ -602,6 +604,45 @@ class ReproducibilityOrchestrator:
 
                             # A successful installation must always be verified by re-execution.
                             should_retry_after_cleanup = treated_ok and installed_spec is not None
+                        elif (
+                            classified_failure is not None
+                            and classified_failure.category is InconsistencyCategory.RESOURCE
+                        ):
+                            resource_cell = next(
+                                (
+                                    cell for cell in doc.cells
+                                    if cell.index == classified_failure.cell_index
+                                ),
+                                None,
+                            )
+                            if (
+                                classified_failure.treatable_resource
+                                and classified_failure.missing_resource is not None
+                                and resource_cell is not None
+                            ):
+                                resource_result = self._resource_resolution_service.prepare_fix(
+                                    cell=resource_cell,
+                                    missing_resource=classified_failure.missing_resource,
+                                    workdir=workdir,
+                                    copy_root=copy_root,
+                                )
+                                resource_evidence = resource_result.evidence
+                                resource_detail = resource_result.detail
+                            else:
+                                resource_evidence = {
+                                    "resource_status": "inconclusive",
+                                    "decision": "resource_reference_unavailable",
+                                    "missing_resource": classified_failure.missing_resource,
+                                }
+                                resource_detail = classified_failure.reason or classified_failure.evalue
+
+                            classified_inconsistency = classified_failure.to_inconsistency(
+                                cycle_number=attempt,
+                                resolution_status=ResolutionStatus.UNRESOLVED,
+                                detail=resource_detail,
+                                extra_evidence=resource_evidence,
+                            )
+                            should_retry_after_cleanup = attempt < max_diagnostic_cycles
                         elif classified_failure is not None:
                             extra_ev = (
                                 {"decision": "max_retries_exhausted"}

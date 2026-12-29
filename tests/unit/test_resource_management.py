@@ -130,7 +130,7 @@ class TestFsAdapterListProjectFiles:
 
 
 class TestResourceManagerPureMatching:
-    """Verify pure static literal matching, ambiguity rules, and UTF-8 AST rewriting."""
+    """Verify conservative resource diagnosis, ambiguity rules, and UTF-8 AST rewriting."""
 
     def test_prepares_relative_rewrite_from_nested_workdir_with_absolute_error(self) -> None:
         source = 'import pandas as pd\ndf = pd.read_csv("./data/train.csv")\n'
@@ -141,11 +141,11 @@ class TestResourceManagerPureMatching:
             copy_root="/tmp/copy_root",
             project_files=("notebooks/sub/data/train.csv", "notebooks/sub/demo.ipynb"),
         )
-        assert res.status is ResourceMatchStatus.PREPARED
+        assert res.status is ResourceMatchStatus.AVAILABLE
         assert res.original_reference == "./data/train.csv"
-        assert res.replacement_reference == "data/train.csv"
+        assert res.replacement_reference is None
         assert res.matched_project_path == "notebooks/sub/data/train.csv"
-        assert res.updated_source == 'import pandas as pd\ndf = pd.read_csv("data/train.csv")\n'
+        assert res.updated_source is None
 
     def test_does_not_fallback_to_copy_root_when_missing_from_workdir(self) -> None:
         res = prepare_resource_correction(
@@ -167,10 +167,10 @@ class TestResourceManagerPureMatching:
             copy_root=r"C:\work\copy_root",
             project_files=("notebooks/data/train.csv",),
         )
-        assert res.status is ResourceMatchStatus.PREPARED
-        assert res.replacement_reference == "data/train.csv"
+        assert res.status is ResourceMatchStatus.AVAILABLE
+        assert res.replacement_reference is None
         assert res.matched_project_path == "notebooks/data/train.csv"
-        assert res.updated_source == 'open("data/train.csv")\n'
+        assert res.updated_source is None
 
     def test_rejects_relative_reference_escaping_copy_root(self) -> None:
         res_rel = prepare_resource_correction(
@@ -180,7 +180,7 @@ class TestResourceManagerPureMatching:
             copy_root="/tmp/copy_root",
             project_files=("outside/secret.csv",),
         )
-        assert res_rel.status is ResourceMatchStatus.NON_TREATABLE
+        assert res_rel.status is ResourceMatchStatus.INCONCLUSIVE
         assert res_rel.decision == "reference_escapes_copy_root"
 
         res_win = prepare_resource_correction(
@@ -190,7 +190,7 @@ class TestResourceManagerPureMatching:
             copy_root=r"C:\work\copy_root",
             project_files=("outside/secret.csv",),
         )
-        assert res_win.status is ResourceMatchStatus.NON_TREATABLE
+        assert res_win.status is ResourceMatchStatus.INCONCLUSIVE
         assert res_win.decision == "reference_escapes_copy_root"
 
     def test_rejects_suffix_only_match_without_justified_correspondence(self) -> None:
@@ -225,7 +225,7 @@ class TestResourceManagerPureMatching:
             copy_root="/tmp/copy_root",
             project_files=("data/train.csv",),
         )
-        assert res_f.status is ResourceMatchStatus.NON_TREATABLE
+        assert res_f.status is ResourceMatchStatus.INCONCLUSIVE
         assert res_f.decision == "dynamic_or_unmatched_literal"
 
         concat_source = 'open("data/" + "train.csv")\n'
@@ -236,7 +236,71 @@ class TestResourceManagerPureMatching:
             copy_root="/tmp/copy_root",
             project_files=("data/train.csv",),
         )
-        assert res_c.status is ResourceMatchStatus.NON_TREATABLE
+        assert res_c.status is ResourceMatchStatus.INCONCLUSIVE
+
+        dynamic_variable = prepare_resource_correction(
+            cell_source="open(path)\n",
+            missing_resource="data/train.csv",
+            workdir="/tmp/copy_root",
+            copy_root="/tmp/copy_root",
+            project_files=("DATA/TRAIN.csv",),
+        )
+        assert dynamic_variable.status is ResourceMatchStatus.INCONCLUSIVE
+
+    def test_matching_literal_used_only_by_print_is_not_a_resource_reference(self) -> None:
+        res = prepare_resource_correction(
+            cell_source='print("Data/core/Batting.csv")\nopen(path)\n',
+            missing_resource="Data/core/Batting.csv",
+            workdir="/tmp/copy_root",
+            copy_root="/tmp/copy_root",
+            project_files=("data/core/Batting.csv",),
+        )
+        assert res.status is ResourceMatchStatus.INCONCLUSIVE
+        assert res.updated_source is None
+
+    def test_unrelated_matching_literal_does_not_hide_open_path_argument(self) -> None:
+        res = prepare_resource_correction(
+            cell_source=(
+                'print("Data/core/Batting.csv")\n'
+                'open("Data/core/Batting.csv")\n'
+            ),
+            missing_resource="Data/core/Batting.csv",
+            workdir="/tmp/copy_root",
+            copy_root="/tmp/copy_root",
+            project_files=("data/core/Batting.csv",),
+        )
+        assert res.status is ResourceMatchStatus.RELOCATED
+        assert res.updated_source == (
+            'print("Data/core/Batting.csv")\n'
+            'open("data/core/Batting.csv")\n'
+        )
+
+    def test_unique_top_level_literal_variable_passed_to_open_can_be_rewritten(self) -> None:
+        source = 'resource_path = "Data/core/Batting.csv"\nopen(resource_path)\n'
+        res = prepare_resource_correction(
+            cell_source=source,
+            missing_resource="Data/core/Batting.csv",
+            workdir="/tmp/copy_root",
+            copy_root="/tmp/copy_root",
+            project_files=("data/core/Batting.csv",),
+        )
+        assert res.status is ResourceMatchStatus.RELOCATED
+        assert res.updated_source == 'resource_path = "data/core/Batting.csv"\nopen(resource_path)\n'
+
+    def test_variable_with_multiple_uses_is_inconclusive(self) -> None:
+        res = prepare_resource_correction(
+            cell_source=(
+                'resource_path = "Data/core/Batting.csv"\n'
+                'print(resource_path)\n'
+                'open(resource_path)\n'
+            ),
+            missing_resource="Data/core/Batting.csv",
+            workdir="/tmp/copy_root",
+            copy_root="/tmp/copy_root",
+            project_files=("data/core/Batting.csv",),
+        )
+        assert res.status is ResourceMatchStatus.INCONCLUSIVE
+        assert res.updated_source is None
 
     def test_rejects_external_absolute_and_url_references(self) -> None:
         res_abs = prepare_resource_correction(
@@ -246,7 +310,7 @@ class TestResourceManagerPureMatching:
             copy_root="/tmp/copy_root",
             project_files=("etc/passwd",),
         )
-        assert res_abs.status is ResourceMatchStatus.NON_TREATABLE
+        assert res_abs.status is ResourceMatchStatus.INCONCLUSIVE
         assert res_abs.decision == "external_resource_out_of_scope"
 
         res_url = prepare_resource_correction(
@@ -256,7 +320,7 @@ class TestResourceManagerPureMatching:
             copy_root="/tmp/copy_root",
             project_files=("data.csv",),
         )
-        assert res_url.status is ResourceMatchStatus.NON_TREATABLE
+        assert res_url.status is ResourceMatchStatus.INCONCLUSIVE
 
     def test_requires_single_identifiable_literal_in_cell(self) -> None:
         source = 'a = open("data/train.csv")\nb = open("data/train.csv")\n'
@@ -278,11 +342,11 @@ class TestResourceManagerPureMatching:
             copy_root="/tmp/copy_root",
             project_files=("notebooks/ data .csv ",),
         )
-        assert res_match.status is ResourceMatchStatus.PREPARED
+        assert res_match.status is ResourceMatchStatus.AVAILABLE
         assert res_match.original_reference == "./ data .csv "
-        assert res_match.replacement_reference == " data .csv "
+        assert res_match.replacement_reference is None
         assert res_match.matched_project_path == "notebooks/ data .csv "
-        assert res_match.updated_source == 'open(" data .csv ")\n'
+        assert res_match.updated_source is None
 
         res_missing_leading = prepare_resource_correction(
             cell_source='open("./ data .csv ")\n',
@@ -291,7 +355,7 @@ class TestResourceManagerPureMatching:
             copy_root="/tmp/copy_root",
             project_files=("notebooks/ data .csv ",),
         )
-        assert res_missing_leading.status is ResourceMatchStatus.NON_TREATABLE
+        assert res_missing_leading.status is ResourceMatchStatus.INCONCLUSIVE
 
         res_missing_trailing = prepare_resource_correction(
             cell_source='open("./ data .csv ")\n',
@@ -300,7 +364,7 @@ class TestResourceManagerPureMatching:
             copy_root="/tmp/copy_root",
             project_files=("notebooks/ data .csv ",),
         )
-        assert res_missing_trailing.status is ResourceMatchStatus.NON_TREATABLE
+        assert res_missing_trailing.status is ResourceMatchStatus.INCONCLUSIVE
 
     def test_rewrites_respecting_utf8_byte_offsets_and_preserves_other_code(self) -> None:
         source = (
@@ -312,13 +376,67 @@ class TestResourceManagerPureMatching:
             missing_resource="data/train.csv",
             workdir="/tmp/copy_root/notebooks",
             copy_root="/tmp/copy_root",
-            project_files=("notebooks/data/train.csv",),
+            project_files=("notebooks/DATA/TRAIN.csv",),
         )
-        assert res.status is ResourceMatchStatus.PREPARED
+        assert res.status is ResourceMatchStatus.RELOCATED
+        assert res.matched_project_path == "notebooks/DATA/TRAIN.csv"
         assert res.updated_source == (
-            "título = 'café'; df = read_csv('data/train.csv')\n"
+            "título = 'café'; df = read_csv('DATA/TRAIN.csv')\n"
             "nota = 'data/other.csv'\n"
         )
+
+    @pytest.mark.parametrize(
+        ("expected", "actual"),
+        [
+            ("Data/core/Batting.csv", "data/core/Batting.csv"),
+            ("Data/core/Batting.csv", "data/CORE/BATTING.CSV"),
+        ],
+    )
+    def test_case_only_difference_in_any_path_components_is_relocated(
+        self, expected: str, actual: str
+    ) -> None:
+        res = prepare_resource_correction(
+            cell_source=f'open("{expected}")\n',
+            missing_resource=expected,
+            workdir="/tmp/copy_root",
+            copy_root="/tmp/copy_root",
+            project_files=(actual,),
+        )
+        assert res.status is ResourceMatchStatus.RELOCATED
+        assert res.matched_project_path == actual
+        assert res.updated_source == f'open("{actual}")\n'
+
+    def test_exact_expected_path_is_available(self) -> None:
+        res = prepare_resource_correction(
+            cell_source='open("Data/core/Batting.csv")\n',
+            missing_resource="Data/core/Batting.csv",
+            workdir="/tmp/copy_root",
+            copy_root="/tmp/copy_root",
+            project_files=("Data/core/Batting.csv",),
+        )
+        assert res.status is ResourceMatchStatus.AVAILABLE
+        assert res.updated_source is None
+
+    def test_basename_only_match_is_not_relocated(self) -> None:
+        res = prepare_resource_correction(
+            cell_source='open("Data/core/Batting.csv")\n',
+            missing_resource="Data/core/Batting.csv",
+            workdir="/tmp/copy_root",
+            copy_root="/tmp/copy_root",
+            project_files=("archive/core/Batting.csv",),
+        )
+        assert res.status is ResourceMatchStatus.NOT_FOUND
+
+    def test_multiple_case_insensitive_path_matches_are_ambiguous(self) -> None:
+        res = prepare_resource_correction(
+            cell_source='open("Data/core/Batting.csv")\n',
+            missing_resource="Data/core/Batting.csv",
+            workdir="/tmp/copy_root",
+            copy_root="/tmp/copy_root",
+            project_files=("data/core/Batting.csv", "DATA/CORE/BATTING.CSV"),
+        )
+        assert res.status is ResourceMatchStatus.AMBIGUOUS
+        assert res.updated_source is None
 
 
 class TestResourceResolutionService:
@@ -326,7 +444,7 @@ class TestResourceResolutionService:
 
     def test_prepare_fix_returns_new_cell_without_mutating_original(self) -> None:
         original_cell = CodeCell(id="c1", index=0, source='open("./data/train.csv")')
-        service = ResourceResolutionService(_StubFileSystemPort(files=("notebooks/data/train.csv",)))  # type: ignore[arg-type]
+        service = ResourceResolutionService(_StubFileSystemPort(files=("notebooks/DATA/train.csv",)))  # type: ignore[arg-type]
 
         result = service.prepare_fix(
             cell=original_cell,
@@ -336,11 +454,11 @@ class TestResourceResolutionService:
         )
 
         assert result.prepared is True
-        assert result.status is ResourceMatchStatus.PREPARED
+        assert result.status is ResourceMatchStatus.RELOCATED
         assert result.updated_cell is not None
-        assert result.updated_cell.source == 'open("data/train.csv")'
+        assert result.updated_cell.source == 'open("DATA/train.csv")'
         assert original_cell.source == 'open("./data/train.csv")'
-        assert result.evidence["matched_project_path"] == "notebooks/data/train.csv"
+        assert result.evidence["matched_project_path"] == "notebooks/DATA/train.csv"
 
     def test_prepare_fix_handles_fs_scan_oserror(self) -> None:
         original_cell = CodeCell(id="c1", index=0, source='open("data/train.csv")')
@@ -354,5 +472,5 @@ class TestResourceResolutionService:
         )
 
         assert result.prepared is False
-        assert result.status is ResourceMatchStatus.NON_TREATABLE
+        assert result.status is ResourceMatchStatus.INCONCLUSIVE
         assert result.decision == "project_scan_failed"

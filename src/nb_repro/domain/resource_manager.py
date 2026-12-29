@@ -12,15 +12,29 @@ from pathlib import PurePath, PurePosixPath, PureWindowsPath
 
 _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 _URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+_FILE_ACCESS_PATH_ARGUMENTS = {
+    "open": ("file",),
+    "read_csv": ("filepath_or_buffer", "path", "path_or_buf"),
+    "read_table": ("filepath_or_buffer", "path", "path_or_buf"),
+    "read_fwf": ("filepath_or_buffer", "path", "path_or_buf"),
+    "read_excel": ("io", "path"),
+    "read_json": ("path_or_buf", "path"),
+    "read_pickle": ("filepath_or_buffer", "path"),
+    "read_parquet": ("path",),
+    "read_feather": ("path",),
+    "read_hdf": ("path_or_buf", "path"),
+    "read_xml": ("path_or_buffer", "path"),
+}
 
 
 class ResourceMatchStatus(StrEnum):
-    """Outcome of matching and preparing a static resource path correction."""
+    """Diagnostic outcome for a local resource path."""
 
-    PREPARED = "prepared"
+    AVAILABLE = "available"
+    RELOCATED = "relocated"
     NOT_FOUND = "not_found"
     AMBIGUOUS = "ambiguous"
-    NON_TREATABLE = "non_treatable"
+    INCONCLUSIVE = "inconclusive"
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,32 +62,117 @@ class ResourceMatchResult:
     candidates: tuple[str, ...] = ()
 
 
-class _StaticStringCollector(ast.NodeVisitor):
-    """Collect static single-line string literals while skipping f-strings (JoinedStr)."""
+class _ResourceAccessCollector(ast.NodeVisitor):
+    """Collect arguments to a bounded set of file-reading operations."""
 
     def __init__(self) -> None:
-        self.literals: list[StaticStringLiteral] = []
+        self.calls: list[ast.Call] = []
 
     def visit_JoinedStr(self, node: ast.JoinedStr) -> None:  # noqa: N802
         # Never descend into f-strings; their Constant parts are dynamic templates.
         return
 
-    def visit_Constant(self, node: ast.Constant) -> None:  # noqa: N802
-        if (
-            isinstance(node.value, str)
-            and node.end_lineno is not None
-            and node.end_col_offset is not None
-            and node.lineno == node.end_lineno
-        ):
-            self.literals.append(
-                StaticStringLiteral(
-                    value=node.value,
-                    lineno=node.lineno,
-                    col_offset=node.col_offset,
-                    end_lineno=node.end_lineno,
-                    end_col_offset=node.end_col_offset,
-                )
-            )
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:  # noqa: N802
+        return
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:  # noqa: N802
+        return
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:  # noqa: N802
+        return
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:  # noqa: N802
+        return
+
+    def visit_Call(self, node: ast.Call) -> None:  # noqa: N802
+        name = node.func.id if isinstance(node.func, ast.Name) else (
+            node.func.attr if isinstance(node.func, ast.Attribute) else None
+        )
+        if name in _FILE_ACCESS_PATH_ARGUMENTS:
+            self.calls.append(node)
+        self.generic_visit(node)
+
+
+def _literal_from_node(node: ast.Constant) -> StaticStringLiteral | None:
+    if (
+        not isinstance(node.value, str)
+        or node.end_lineno is None
+        or node.end_col_offset is None
+        or node.lineno != node.end_lineno
+    ):
+        return None
+    return StaticStringLiteral(
+        value=node.value,
+        lineno=node.lineno,
+        col_offset=node.col_offset,
+        end_lineno=node.end_lineno,
+        end_col_offset=node.end_col_offset,
+    )
+
+
+def _access_path_arguments(call: ast.Call) -> tuple[ast.expr, ...]:
+    name = call.func.id if isinstance(call.func, ast.Name) else (
+        call.func.attr if isinstance(call.func, ast.Attribute) else None
+    )
+    if name not in _FILE_ACCESS_PATH_ARGUMENTS:
+        return ()
+
+    args: list[ast.expr] = []
+    if call.args:
+        args.append(call.args[0])
+    accepted_keywords = _FILE_ACCESS_PATH_ARGUMENTS[name]
+    args.extend(
+        keyword.value
+        for keyword in call.keywords
+        if keyword.arg in accepted_keywords
+    )
+    return tuple(args)
+
+
+def _resolve_static_access_literal(
+    argument: ast.expr,
+    *,
+    tree: ast.Module,
+    parent_by_node: dict[ast.AST, ast.AST],
+    store_counts: dict[str, int],
+    load_counts: dict[str, int],
+) -> StaticStringLiteral | None:
+    if isinstance(argument, ast.Constant):
+        return _literal_from_node(argument)
+    if not isinstance(argument, ast.Name) or not isinstance(argument.ctx, ast.Load):
+        return None
+
+    name = argument.id
+    if store_counts.get(name) != 1 or load_counts.get(name) != 1:
+        return None
+
+    assignment: ast.Assign | ast.AnnAssign | None = None
+    value: ast.expr | None = None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target = node.targets[0]
+            if isinstance(target, ast.Name) and target.id == name:
+                assignment, value = node, node.value
+                break
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            if node.target.id == name:
+                assignment, value = node, node.value
+                break
+    if (
+        assignment is None
+        or parent_by_node.get(assignment) is not tree
+        or not isinstance(value, ast.Constant)
+        or not isinstance(value.value, str)
+        or value.end_lineno is None
+        or value.end_col_offset is None
+        or value.lineno != value.end_lineno
+        or assignment.end_lineno is None
+        or assignment.end_col_offset is None
+        or (assignment.end_lineno, assignment.end_col_offset)
+        > (argument.lineno, argument.col_offset)
+    ):
+        return None
+    return _literal_from_node(value)
 
 
 def _is_windows_path(path_str: str) -> bool:
@@ -90,6 +189,16 @@ def _join_and_normalize(base: PurePath, rel: str, *, windows: bool) -> PurePath:
     if windows:
         return PureWindowsPath(ntpath.normpath(str(base / rel)))
     return PurePosixPath(posixpath.normpath((base / rel.replace("\\", "/")).as_posix()))
+
+
+def _normalize_project_relative(path_str: str) -> str | None:
+    """Normalize a relative project path to POSIX separators, rejecting escapes."""
+    if not path_str or "\x00" in path_str or _is_external_reference(path_str):
+        return None
+    normalized = posixpath.normpath(path_str.replace("\\", "/"))
+    if normalized in ("", ".", "..") or normalized.startswith("../"):
+        return None
+    return normalized
 
 
 def _is_external_reference(path_str: str) -> bool:
@@ -186,17 +295,17 @@ def prepare_resource_correction(
     copy_root: str,
     project_files: tuple[str, ...],
 ) -> ResourceMatchResult:
-    """Identify a unique static reference in cell_source and prepare a safe POSIX rewrite."""
+    """Diagnose a resource path and prepare a rewrite only for a safe case-only relocation."""
     if not missing_resource or "\x00" in missing_resource:
         return ResourceMatchResult(
-            status=ResourceMatchStatus.NON_TREATABLE,
+            status=ResourceMatchStatus.INCONCLUSIVE,
             decision="invalid_missing_resource",
             detail="Extracted resource path is empty or invalid.",
         )
 
     if _URL_SCHEME_RE.match(missing_resource):
         return ResourceMatchResult(
-            status=ResourceMatchStatus.NON_TREATABLE,
+            status=ResourceMatchStatus.INCONCLUSIVE,
             decision="external_resource_url",
             detail=f"External URL resource {missing_resource!r} is out of scope.",
         )
@@ -207,7 +316,7 @@ def prepare_resource_correction(
 
     if not workdir_path.is_relative_to(copy_root_path):
         return ResourceMatchResult(
-            status=ResourceMatchStatus.NON_TREATABLE,
+            status=ResourceMatchStatus.INCONCLUSIVE,
             decision="workdir_outside_copy_root",
             detail="Working directory is outside the isolated project copy root.",
         )
@@ -216,27 +325,56 @@ def prepare_resource_correction(
         tree = ast.parse(cell_source)
     except SyntaxError:
         return ResourceMatchResult(
-            status=ResourceMatchStatus.NON_TREATABLE,
+            status=ResourceMatchStatus.INCONCLUSIVE,
             decision="invalid_cell_syntax",
             detail="Could not parse cell source to locate static resource references.",
         )
 
-    collector = _StaticStringCollector()
-    collector.visit(tree)
+    access_collector = _ResourceAccessCollector()
+    access_collector.visit(tree)
+    parent_by_node = {
+        child: parent
+        for parent in ast.walk(tree)
+        for child in ast.iter_child_nodes(parent)
+    }
+    store_counts: dict[str, int] = {}
+    load_counts: dict[str, int] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            counts = store_counts if isinstance(node.ctx, ast.Store) else load_counts
+            counts[node.id] = counts.get(node.id, 0) + 1
 
+    access_arguments = tuple(
+        argument
+        for call in access_collector.calls
+        for argument in _access_path_arguments(call)
+    )
+    access_literals = tuple(
+        literal
+        for argument in access_arguments
+        if (
+            literal := _resolve_static_access_literal(
+                argument,
+                tree=tree,
+                parent_by_node=parent_by_node,
+                store_counts=store_counts,
+                load_counts=load_counts,
+            )
+        ) is not None
+    )
     matching_literals = [
         lit
-        for lit in collector.literals
+        for lit in access_literals
         if _literal_matches_error_path(lit.value, missing_resource, workdir_path, windows=use_windows)
     ]
 
     if not matching_literals:
         return ResourceMatchResult(
-            status=ResourceMatchStatus.NON_TREATABLE,
+            status=ResourceMatchStatus.INCONCLUSIVE,
             decision="dynamic_or_unmatched_literal",
             detail=(
-                f"No static string literal in the failing cell matches missing resource "
-                f"{missing_resource!r}."
+                f"No unambiguous static file-access argument in the failing cell matches "
+                f"missing resource {missing_resource!r}."
             ),
         )
 
@@ -255,7 +393,7 @@ def prepare_resource_correction(
 
     if _is_external_reference(original_ref):
         return ResourceMatchResult(
-            status=ResourceMatchStatus.NON_TREATABLE,
+            status=ResourceMatchStatus.INCONCLUSIVE,
             decision="external_resource_out_of_scope",
             detail=f"Reference {original_ref!r} is an external or absolute path.",
             original_reference=original_ref,
@@ -264,39 +402,80 @@ def prepare_resource_correction(
     resolved_from_workdir = _join_and_normalize(workdir_path, original_ref, windows=use_windows)
     if not resolved_from_workdir.is_relative_to(copy_root_path):
         return ResourceMatchResult(
-            status=ResourceMatchStatus.NON_TREATABLE,
+            status=ResourceMatchStatus.INCONCLUSIVE,
             decision="reference_escapes_copy_root",
             detail=f"Reference {original_ref!r} escapes the isolated project copy root.",
             original_reference=original_ref,
         )
 
-    rel_from_workdir = resolved_from_workdir.relative_to(copy_root_path).as_posix()
-    if not rel_from_workdir or rel_from_workdir not in project_files:
+    rel_from_workdir = _normalize_project_relative(
+        resolved_from_workdir.relative_to(copy_root_path).as_posix()
+    )
+    if rel_from_workdir is None:
         return ResourceMatchResult(
-            status=ResourceMatchStatus.NOT_FOUND,
-            decision="resource_not_found_in_project",
-            detail=f"Resource {rel_from_workdir!r} (from workdir) not found in isolated project copy.",
+            status=ResourceMatchStatus.INCONCLUSIVE,
+            decision="unsafe_expected_path",
+            detail="Could not safely normalize the expected path inside the project copy.",
             original_reference=original_ref,
         )
 
-    matched_rel = rel_from_workdir
+    normalized_inventory = tuple(
+        (actual, _normalize_project_relative(actual)) for actual in project_files
+    )
+    exact_matches = tuple(
+        actual for actual, normalized in normalized_inventory if normalized == rel_from_workdir
+    )
+    if exact_matches:
+        return ResourceMatchResult(
+            status=ResourceMatchStatus.AVAILABLE,
+            decision="resource_available_at_expected_path",
+            detail=f"Resource {rel_from_workdir!r} exists at the expected project path.",
+            original_reference=original_ref,
+            matched_project_path=exact_matches[0],
+            candidates=exact_matches,
+        )
+
+    expected_folded = tuple(part.casefold() for part in rel_from_workdir.split("/"))
+    candidates = tuple(
+        actual
+        for actual, normalized in normalized_inventory
+        if normalized is not None
+        and tuple(part.casefold() for part in normalized.split("/")) == expected_folded
+    )
+    if not candidates:
+        return ResourceMatchResult(
+            status=ResourceMatchStatus.NOT_FOUND,
+            decision="resource_not_found_in_project",
+            detail=f"Resource {rel_from_workdir!r} not found in the successfully scanned project copy.",
+            original_reference=original_ref,
+        )
+    if len(candidates) > 1:
+        return ResourceMatchResult(
+            status=ResourceMatchStatus.AMBIGUOUS,
+            decision="multiple_case_insensitive_path_matches",
+            detail=f"Multiple project paths match {rel_from_workdir!r} when case is ignored.",
+            original_reference=original_ref,
+            candidates=candidates,
+        )
+
+    matched_rel = candidates[0]
     workdir_rel = workdir_path.relative_to(copy_root_path).as_posix()
     replacement_ref = posixpath.relpath(matched_rel, start=workdir_rel)
     updated_source = rewrite_static_literal(cell_source, target_literal, replacement_ref)
     if updated_source is None:
         return ResourceMatchResult(
-            status=ResourceMatchStatus.NON_TREATABLE,
+            status=ResourceMatchStatus.INCONCLUSIVE,
             decision="unsupported_literal_syntax",
             detail=f"Could not safely rewrite static literal {original_ref!r}.",
             original_reference=original_ref,
         )
 
     return ResourceMatchResult(
-        status=ResourceMatchStatus.PREPARED,
+        status=ResourceMatchStatus.RELOCATED,
         decision="prepared_static_resource_rewrite",
         detail=(
-            f"Prepared candidate rewrite for {original_ref!r} -> {replacement_ref!r} "
-            f"(matched project path {matched_rel!r})."
+            f"Prepared case-insensitive path correction for {original_ref!r} -> "
+            f"{replacement_ref!r} (matched project path {matched_rel!r})."
         ),
         original_reference=original_ref,
         replacement_reference=replacement_ref,
