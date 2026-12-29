@@ -196,8 +196,10 @@ class FakeKernelPort:
     def __init__(
         self,
         cell_handler: Callable[[int, CodeCell], CodeCell] | None = None,
+        shutdown_error: Exception | None = None,
     ) -> None:
         self._handler = cell_handler
+        self._shutdown_error = shutdown_error
         self.start_calls: list[tuple[str, str, dict[str, str]]] = []
         self.executed_calls: list[tuple[int, CodeCell]] = []
         self.shutdown_calls = 0
@@ -229,6 +231,8 @@ class FakeKernelPort:
     def shutdown(self) -> None:
         self.is_running = False
         self.shutdown_calls += 1
+        if self._shutdown_error is not None:
+            raise self._shutdown_error
 
 
 def _sample_valid_doc() -> NotebookDoc:
@@ -380,6 +384,7 @@ class TestOrchestratorStateMachine:
         assert kernel.start_calls[0][1] == fs.created_copies[0]
         assert kernel.start_calls[0][2]["PIP_REQUIRE_VIRTUALENV"] == "1"
         assert kernel.shutdown_calls >= 1
+        assert not any("Kernel shutdown failed:" in note for note in report.notes)
         assert fs.active_temp_dirs == set()
         assert len(fs.written_reports) == 1
         assert fs.written_reports[0][1] == "/out"
@@ -686,7 +691,10 @@ class TestOrchestratorStateMachine:
         def always_timeout(_cycle: int, _cell: CodeCell) -> CodeCell:
             raise TimeoutError("cell timed out")
 
-        kernel_timeout = FakeKernelPort(cell_handler=always_timeout)
+        kernel_timeout = FakeKernelPort(
+            cell_handler=always_timeout,
+            shutdown_error=OSError(),
+        )
         orchestrator = ReproducibilityOrchestrator(
             fs_port=fs,
             env_port=env,
@@ -705,6 +713,11 @@ class TestOrchestratorStateMachine:
         assert len(report.cycles) == 2
         assert fs.active_temp_dirs == set()
         assert len(fs.written_reports) == 1
+        shutdown_notes = [note for note in report.notes if "Kernel shutdown failed:" in note]
+        assert shutdown_notes == [
+            "Kernel shutdown failed: OSError (empty error message) "
+            "(same message repeated 2 additional time(s))"
+        ]
 
         # Unexpected non-controlled exception still runs finally cleanup
         fs2 = FakeFileSystemPort(doc)
@@ -713,7 +726,10 @@ class TestOrchestratorStateMachine:
         def unexpected_boom(_cycle: int, _cell: CodeCell) -> CodeCell:
             raise OSError("unhandled system error")
 
-        kernel_boom = FakeKernelPort(cell_handler=unexpected_boom)
+        kernel_boom = FakeKernelPort(
+            cell_handler=unexpected_boom,
+            shutdown_error=OSError("secondary shutdown failure"),
+        )
         orchestrator2 = ReproducibilityOrchestrator(
             fs_port=fs2,
             env_port=env2,

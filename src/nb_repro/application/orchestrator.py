@@ -376,6 +376,7 @@ class ReproducibilityOrchestrator:
         max_diagnostic_cycles = 1 + config.max_retries
         provisioning_error: str | None = None
         cleanup_failures = 0
+        kernel_shutdown_failures: list[str] = []
 
         try:
             for attempt in range(1, max_diagnostic_cycles + 2):
@@ -742,8 +743,11 @@ class ReproducibilityOrchestrator:
                 finally:
                     try:
                         self._kernel_port.shutdown()
-                    except Exception:  # noqa: BLE001
-                        pass
+                    except Exception as exc:  # noqa: BLE001
+                        message = str(exc).strip()
+                        kernel_shutdown_failures.append(
+                            message or f"{type(exc).__name__} (empty error message)"
+                        )
 
                 # Clean dirty copy before attempting next cycle (preserving validated venv)
                 if copy_root not in cleaned_dirs:
@@ -756,8 +760,11 @@ class ReproducibilityOrchestrator:
         finally:
             try:
                 self._kernel_port.shutdown()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                message = str(exc).strip()
+                kernel_shutdown_failures.append(
+                    message or f"{type(exc).__name__} (empty error message)"
+                )
             for temp_dir in reversed(temp_dirs):
                 if temp_dir not in cleaned_dirs:
                     try:
@@ -779,6 +786,20 @@ class ReproducibilityOrchestrator:
                 "One or more temporary directories could not be removed "
                 "after all cleanup attempts."
             )
+        if kernel_shutdown_failures:
+            unique_shutdown_failures = tuple(dict.fromkeys(kernel_shutdown_failures))
+            repeated_failure_count = (
+                len(kernel_shutdown_failures) - len(unique_shutdown_failures)
+            )
+            shutdown_note = "Kernel shutdown failed: " + "; ".join(
+                unique_shutdown_failures
+            )
+            if repeated_failure_count:
+                shutdown_note += (
+                    f" (same message repeated {repeated_failure_count} "
+                    "additional time(s))"
+                )
+            notes.append(shutdown_note)
         hashes_available = bool(initial_sha256) and bool(final_sha256)
         integrity_ok = hashes_available and final_sha256 == initial_sha256
         if not hashes_available:
