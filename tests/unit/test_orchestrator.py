@@ -243,6 +243,87 @@ class FakeKernelPort:
             raise self._shutdown_error
 
 
+class _FakeTreeProcess:
+    def __init__(
+        self,
+        pid: int,
+        children: list["_FakeTreeProcess"] | None = None,
+        stubborn: bool = False,
+    ) -> None:
+        self.pid = pid
+        self._children = children or []
+        self.alive = True
+        self.stubborn = stubborn
+
+    def children(self, recursive: bool = True) -> list["_FakeTreeProcess"]:
+        if not self.alive:
+            raise local_kernel_backend.psutil.NoSuchProcess(self.pid)
+        return list(self._children)
+
+    def terminate(self) -> None:
+        if not self.alive:
+            raise local_kernel_backend.psutil.NoSuchProcess(self.pid)
+        if not self.stubborn:
+            self.alive = False
+
+    def kill(self) -> None:
+        if not self.alive:
+            raise local_kernel_backend.psutil.NoSuchProcess(self.pid)
+        if not self.stubborn:
+            self.alive = False
+
+    def is_running(self) -> bool:
+        return self.alive
+
+
+class _FakeTreeShutdownManager:
+    def __init__(self, stop_on_shutdown: list[_FakeTreeProcess]) -> None:
+        self.stop_on_shutdown = stop_on_shutdown
+
+    async def is_alive(self) -> bool:
+        return True
+
+    async def shutdown_kernel(self, now: bool = True) -> None:
+        for proc in self.stop_on_shutdown:
+            proc.alive = False
+
+
+def _install_fake_tree_backend(
+    monkeypatch: pytest.MonkeyPatch,
+    root: _FakeTreeProcess,
+    *,
+    stop_on_shutdown: list[_FakeTreeProcess],
+    initial_error: Exception | None = None,
+    second_error: Exception | None = None,
+) -> LocalKernelBackend:
+    calls = {"count": 0}
+
+    def _process_factory(pid: int) -> _FakeTreeProcess:
+        assert pid == root.pid
+        calls["count"] += 1
+        if calls["count"] == 1 and initial_error is not None:
+            raise initial_error
+        if calls["count"] == 2 and second_error is not None:
+            raise second_error
+        if not root.alive:
+            raise local_kernel_backend.psutil.NoSuchProcess(pid)
+        return root
+
+    def _wait_procs(
+        procs: list[_FakeTreeProcess], timeout: float = 1.0
+    ) -> tuple[list[_FakeTreeProcess], list[_FakeTreeProcess]]:
+        gone = [proc for proc in procs if not proc.is_running()]
+        alive = [proc for proc in procs if proc.is_running()]
+        return gone, alive
+
+    monkeypatch.setattr(local_kernel_backend.psutil, "Process", _process_factory)
+    monkeypatch.setattr(local_kernel_backend.psutil, "wait_procs", _wait_procs)
+    backend = LocalKernelBackend()
+    backend._km = _FakeTreeShutdownManager(stop_on_shutdown)
+    backend._kernel_pid = root.pid
+    return backend
+
+
 def _sample_valid_doc() -> NotebookDoc:
     return NotebookDoc(
         path="/repo/demo.ipynb",
@@ -1799,11 +1880,17 @@ class TestEnvAndKernelConsolidation:
         backend = LocalKernelBackend()
         backend._km = _StubbornManager()
         backend._kernel_pid = 999999
-        monkeypatch.setattr(local_kernel_backend, "_collect_process_tree", lambda pid: ([], True))
+        monkeypatch.setattr(
+            local_kernel_backend,
+            "_collect_process_tree",
+            lambda pid: ([], local_kernel_backend._ProcessTreeInspectionStatus.COMPLETE),
+        )
         monkeypatch.setattr(
             local_kernel_backend,
             "_kill_process_tree",
-            lambda pid, extra_targets=None: ([999999], True),
+            lambda pid, extra_targets=None, *, initial_inspection_complete=False: (
+                [999999], True
+            ),
         )
 
         with pytest.raises(KernelExecutionError, match="999999"):
@@ -1822,7 +1909,7 @@ class TestEnvAndKernelConsolidation:
         monkeypatch.setattr(local_kernel_backend.psutil, "Process", _raise_no_such)
         targets, complete = local_kernel_backend._collect_process_tree(123456)
         assert targets == []
-        assert complete is False
+        assert complete is local_kernel_backend._ProcessTreeInspectionStatus.ROOT_MISSING
 
         unconfirmed, kill_complete = local_kernel_backend._kill_process_tree(123456)
         assert unconfirmed == [123456]
@@ -1840,7 +1927,17 @@ class TestEnvAndKernelConsolidation:
             def terminate(self) -> None:
                 self.terminated = True
 
+        class _CapturedRoot:
+            pid = 123456
+
+            def terminate(self) -> None:
+                raise psutil.NoSuchProcess(self.pid)
+
+            def kill(self) -> None:
+                raise psutil.NoSuchProcess(self.pid)
+
         descendant = _Descendant()
+        captured_root = _CapturedRoot()
 
         def _raise_no_such(pid: int) -> Any:
             raise psutil.NoSuchProcess(pid)
@@ -1848,15 +1945,98 @@ class TestEnvAndKernelConsolidation:
         monkeypatch.setattr(local_kernel_backend.psutil, "Process", _raise_no_such)
         targets, complete = local_kernel_backend._collect_process_tree(123456)
         assert targets == []
-        assert complete is False
+        assert complete is local_kernel_backend._ProcessTreeInspectionStatus.ROOT_MISSING
 
         monkeypatch.setattr(local_kernel_backend.psutil, "wait_procs", lambda procs, timeout=1.0: ([], []))
         unconfirmed, kill_complete = local_kernel_backend._kill_process_tree(
-            123456, extra_targets=[descendant]  # type: ignore[list-item]
+            123456,
+            extra_targets=[descendant, captured_root],  # type: ignore[list-item]
+            initial_inspection_complete=True,
         )
         assert descendant.terminated is True
-        assert unconfirmed == [123456]
-        assert kill_complete is False
+        assert unconfirmed == []
+        assert kill_complete is True
+
+    def test_shutdown_confirms_kernel_terminated_by_jupyter_before_second_inspection(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        root = _FakeTreeProcess(4561)
+        backend = _install_fake_tree_backend(
+            monkeypatch, root, stop_on_shutdown=[root]
+        )
+
+        backend.shutdown()
+
+        assert backend._km is None
+        assert backend._kernel_pid is None
+
+    def test_shutdown_confirms_captured_kernel_and_descendants_terminated(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        child = _FakeTreeProcess(4563)
+        root = _FakeTreeProcess(4562, children=[child])
+        backend = _install_fake_tree_backend(
+            monkeypatch, root, stop_on_shutdown=[root, child]
+        )
+
+        backend.shutdown()
+
+        assert backend._km is None
+        assert backend._kernel_pid is None
+
+    def test_shutdown_keeps_failure_when_captured_descendant_stays_active(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        child = _FakeTreeProcess(4565, stubborn=True)
+        root = _FakeTreeProcess(4564, children=[child])
+        backend = _install_fake_tree_backend(
+            monkeypatch, root, stop_on_shutdown=[root]
+        )
+
+        with pytest.raises(KernelExecutionError, match="4565"):
+            backend.shutdown()
+
+        assert backend._km is not None
+        assert backend._kernel_pid == root.pid
+
+    def test_shutdown_keeps_failure_when_second_inspection_is_denied(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import psutil
+
+        root = _FakeTreeProcess(4566)
+        backend = _install_fake_tree_backend(
+            monkeypatch,
+            root,
+            stop_on_shutdown=[root],
+            second_error=psutil.AccessDenied(root.pid),
+        )
+
+        with pytest.raises(KernelExecutionError, match="4566"):
+            backend.shutdown()
+
+        assert backend._km is not None
+        assert backend._kernel_pid == root.pid
+
+    def test_shutdown_keeps_failure_when_initial_inspection_misses_root(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import psutil
+
+        root = _FakeTreeProcess(4567)
+        backend = _install_fake_tree_backend(
+            monkeypatch,
+            root,
+            stop_on_shutdown=[],
+            initial_error=psutil.NoSuchProcess(root.pid),
+            second_error=psutil.NoSuchProcess(root.pid),
+        )
+
+        with pytest.raises(KernelExecutionError, match="4567"):
+            backend.shutdown()
+
+        assert backend._km is not None
+        assert backend._kernel_pid == root.pid
 
     def test_collect_and_kill_process_tree_access_denied_on_parent(
         self, monkeypatch: pytest.MonkeyPatch
@@ -1869,7 +2049,7 @@ class TestEnvAndKernelConsolidation:
         monkeypatch.setattr(local_kernel_backend.psutil, "Process", _raise_access_denied)
         targets, complete = local_kernel_backend._collect_process_tree(4242)
         assert targets == []
-        assert complete is False
+        assert complete is local_kernel_backend._ProcessTreeInspectionStatus.ACCESS_DENIED
 
         unconfirmed, kill_complete = local_kernel_backend._kill_process_tree(4242)
         assert unconfirmed == [4242]
@@ -1902,7 +2082,7 @@ class TestEnvAndKernelConsolidation:
 
         targets, complete = local_kernel_backend._collect_process_tree(4343)
         assert targets == [parent]
-        assert complete is False
+        assert complete is local_kernel_backend._ProcessTreeInspectionStatus.ACCESS_DENIED
 
         unconfirmed, kill_complete = local_kernel_backend._kill_process_tree(4343)
         assert unconfirmed == [4343]
@@ -2024,13 +2204,18 @@ class TestEnvAndKernelConsolidation:
 
         state = {"attempt": 0}
 
-        def _collect_side_effect(pid: int) -> tuple[list[Any], bool]:
+        def _collect_side_effect(
+            pid: int,
+        ) -> tuple[list[Any], local_kernel_backend._ProcessTreeInspectionStatus]:
             if state["attempt"] == 0:
-                return [], False
-            return [], True
+                return [], local_kernel_backend._ProcessTreeInspectionStatus.ACCESS_DENIED
+            return [], local_kernel_backend._ProcessTreeInspectionStatus.COMPLETE
 
         def _kill_side_effect(
-            pid: int, extra_targets: list[Any] | None = None
+            pid: int,
+            extra_targets: list[Any] | None = None,
+            *,
+            initial_inspection_complete: bool = False,
         ) -> tuple[list[int], bool]:
             if state["attempt"] == 0:
                 return [4646], False
@@ -2067,14 +2252,23 @@ class TestEnvAndKernelConsolidation:
 
         kill_calls: list[int] = []
 
-        def _fake_kill(pid: int, extra_targets: list[Any] | None = None) -> tuple[list[int], bool]:
+        def _fake_kill(
+            pid: int,
+            extra_targets: list[Any] | None = None,
+            *,
+            initial_inspection_complete: bool = False,
+        ) -> tuple[list[int], bool]:
             kill_calls.append(pid)
             return [], True
 
         backend = LocalKernelBackend()
         backend._km = _FailingShutdownManager()
         backend._kernel_pid = 5151
-        monkeypatch.setattr(local_kernel_backend, "_collect_process_tree", lambda pid: ([], True))
+        monkeypatch.setattr(
+            local_kernel_backend,
+            "_collect_process_tree",
+            lambda pid: ([], local_kernel_backend._ProcessTreeInspectionStatus.COMPLETE),
+        )
         monkeypatch.setattr(local_kernel_backend, "_kill_process_tree", _fake_kill)
 
         backend.shutdown()
@@ -2093,14 +2287,23 @@ class TestEnvAndKernelConsolidation:
             async def shutdown_kernel(self, now: bool = True) -> None:
                 raise RuntimeError("jupyter shutdown failed")
 
-        def _failing_kill(pid: int, extra_targets: list[Any] | None = None) -> tuple[list[int], bool]:
+        def _failing_kill(
+            pid: int,
+            extra_targets: list[Any] | None = None,
+            *,
+            initial_inspection_complete: bool = False,
+        ) -> tuple[list[int], bool]:
             raise OSError("psutil kill failed")
 
         manager = _FailingShutdownManager()
         backend = LocalKernelBackend()
         backend._km = manager
         backend._kernel_pid = 5252
-        monkeypatch.setattr(local_kernel_backend, "_collect_process_tree", lambda pid: ([], True))
+        monkeypatch.setattr(
+            local_kernel_backend,
+            "_collect_process_tree",
+            lambda pid: ([], local_kernel_backend._ProcessTreeInspectionStatus.COMPLETE),
+        )
         monkeypatch.setattr(local_kernel_backend, "_kill_process_tree", _failing_kill)
 
         with pytest.raises(KernelExecutionError, match="psutil kill failed"):
@@ -2310,13 +2513,20 @@ class TestEnvAndKernelConsolidation:
         backend._loop = loop  # type: ignore[assignment]
         attempts = {"capture": 0, "termination": 0}
 
-        def _collect(pid: int) -> tuple[list[Any], bool]:
+        def _collect(
+            pid: int,
+        ) -> tuple[list[Any], local_kernel_backend._ProcessTreeInspectionStatus]:
             attempts["capture"] += 1
             if failure_stage == "capture" and attempts["capture"] == 1:
                 raise RuntimeError("capture exploded")
-            return [], True
+            return [], local_kernel_backend._ProcessTreeInspectionStatus.COMPLETE
 
-        def _kill(pid: int, extra_targets: list[Any] | None = None) -> tuple[list[int], bool]:
+        def _kill(
+            pid: int,
+            extra_targets: list[Any] | None = None,
+            *,
+            initial_inspection_complete: bool = False,
+        ) -> tuple[list[int], bool]:
             attempts["termination"] += 1
             if failure_stage == "capture" and attempts["termination"] == 1:
                 return [], False

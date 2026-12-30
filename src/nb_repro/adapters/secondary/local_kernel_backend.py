@@ -8,6 +8,7 @@ import inspect
 import subprocess
 import sys
 from collections.abc import Mapping
+from enum import StrEnum
 from typing import Any
 
 import psutil
@@ -17,6 +18,12 @@ from jupyter_client.kernelspec import KernelSpec
 from nb_repro.domain.models import KernelExecutionError
 
 
+class _ProcessTreeInspectionStatus(StrEnum):
+    COMPLETE = "complete"
+    ROOT_MISSING = "root_missing"
+    ACCESS_DENIED = "access_denied"
+
+
 def _new_controlled_event_loop() -> asyncio.AbstractEventLoop:
     """Create a dedicated event loop that avoids unclosed ProactorEventLoop handles on Windows."""
     if sys.platform == "win32":
@@ -24,25 +31,27 @@ def _new_controlled_event_loop() -> asyncio.AbstractEventLoop:
     return asyncio.new_event_loop()
 
 
-def _collect_process_tree(pid: int) -> tuple[list[psutil.Process], bool]:
-    """Snapshot a process and its recursive descendants, returning (targets, inspection_complete)."""
+def _collect_process_tree(
+    pid: int,
+) -> tuple[list[psutil.Process], _ProcessTreeInspectionStatus]:
+    """Snapshot a process tree and preserve why inspection may be incomplete."""
     try:
         parent = psutil.Process(pid)
     except psutil.NoSuchProcess:
         # The kernel PID may have exited while descendants remain alive.
-        return [], False
+        return [], _ProcessTreeInspectionStatus.ROOT_MISSING
     except psutil.AccessDenied:
-        return [], False
+        return [], _ProcessTreeInspectionStatus.ACCESS_DENIED
 
     try:
         children = parent.children(recursive=True)
     except psutil.NoSuchProcess:
         # A disappearing parent does not prove its previously spawned children are gone.
-        return [parent], False
+        return [parent], _ProcessTreeInspectionStatus.ROOT_MISSING
     except psutil.AccessDenied:
-        return [parent], False
+        return [parent], _ProcessTreeInspectionStatus.ACCESS_DENIED
 
-    return [*children, parent], True
+    return [*children, parent], _ProcessTreeInspectionStatus.COMPLETE
 
 
 def _is_process_gone(pid: int) -> bool:
@@ -59,9 +68,11 @@ def _is_process_gone(pid: int) -> bool:
 def _kill_process_tree(
     pid: int,
     extra_targets: list[psutil.Process] | None = None,
+    *,
+    initial_inspection_complete: bool = False,
 ) -> tuple[list[int], bool]:
     """Recursively terminate/kill a kernel process tree, returning (unconfirmed_pids, inspection_complete)."""
-    current_targets, inspection_complete = _collect_process_tree(pid)
+    current_targets, inspection_status = _collect_process_tree(pid)
     targets: list[psutil.Process] = []
     seen_pids: set[int] = set()
     for proc in current_targets + (extra_targets or []):
@@ -70,7 +81,7 @@ def _kill_process_tree(
             targets.append(proc)
 
     if not targets:
-        if not inspection_complete:
+        if inspection_status is not _ProcessTreeInspectionStatus.COMPLETE:
             return [pid], False
         return [], True
 
@@ -102,10 +113,23 @@ def _kill_process_tree(
         if denied_pid not in unconfirmed_pids and not _is_process_gone(denied_pid):
             unconfirmed_pids.add(denied_pid)
 
-    if not inspection_complete:
+    if inspection_status is _ProcessTreeInspectionStatus.ACCESS_DENIED:
         unconfirmed_pids.add(pid)
+        return sorted(unconfirmed_pids), False
 
-    return sorted(unconfirmed_pids), inspection_complete
+    if inspection_status is _ProcessTreeInspectionStatus.ROOT_MISSING:
+        captured_root = any(proc.pid == pid for proc in (extra_targets or []))
+        if not initial_inspection_complete or not captured_root:
+            unconfirmed_pids.add(pid)
+            return sorted(unconfirmed_pids), False
+        # The current tree cannot be enumerated after its root exits. The complete
+        # pre-shutdown snapshot above is therefore the authority for confirming every
+        # process we could have observed before Jupyter stopped the kernel.
+        if unconfirmed_pids:
+            return sorted(unconfirmed_pids), False
+        return [], True
+
+    return sorted(unconfirmed_pids), True
 
 
 class LocalKernelBackend:
@@ -215,6 +239,7 @@ class LocalKernelBackend:
         snapshot_error: Exception | None = None
         jupyter_error: Exception | None = None
         snapshot_targets: list[psutil.Process] = []
+        snapshot_status: _ProcessTreeInspectionStatus | None = None
 
         def _run_with_loop(maybe_coro: Any) -> Any:
             if not inspect.isawaitable(maybe_coro):
@@ -230,7 +255,7 @@ class LocalKernelBackend:
         try:
             if pid is not None:
                 try:
-                    snapshot_targets, _ = _collect_process_tree(pid)
+                    snapshot_targets, snapshot_status = _collect_process_tree(pid)
                 except Exception as exc:  # noqa: BLE001
                     snapshot_error = KernelExecutionError(
                         f"Kernel process tree inspection failed: {exc}"
@@ -252,7 +277,11 @@ class LocalKernelBackend:
             if pid is not None:
                 try:
                     unconfirmed_pids, kill_complete = _kill_process_tree(
-                        pid, extra_targets=snapshot_targets
+                        pid,
+                        extra_targets=snapshot_targets,
+                        initial_inspection_complete=(
+                            snapshot_status is _ProcessTreeInspectionStatus.COMPLETE
+                        ),
                     )
                 except Exception as exc:  # noqa: BLE001
                     critical_error = snapshot_error or KernelExecutionError(
@@ -264,7 +293,7 @@ class LocalKernelBackend:
                         if unconfirmed_pids:
                             detail_parts.append(f"unconfirmed PIDs: {unconfirmed_pids}")
                         if not kill_complete:
-                            detail_parts.append("process tree inspection denied")
+                            detail_parts.append("process tree inspection incomplete")
                         if snapshot_error is not None:
                             detail_parts.append(str(snapshot_error))
                         critical_error = KernelExecutionError(
