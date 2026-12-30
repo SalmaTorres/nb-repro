@@ -374,12 +374,14 @@ class ReproducibilityOrchestrator:
         pending_resource_doc: NotebookDoc | None = None
         last_comparison: ComparisonResult | None = None
         cleaned_dirs: set[str] = set()
+        unsafe_temp_dirs: set[str] = set()
         venv_dir: str | None = None
         venv_python: str | None = None
         max_diagnostic_cycles = 1 + config.max_retries
         provisioning_error: str | None = None
         cleanup_failures = 0
         kernel_shutdown_failures: list[str] = []
+        kernel_shutdown_recovered = False
 
         try:
             for attempt in range(1, max_diagnostic_cycles + 2):
@@ -447,6 +449,7 @@ class ReproducibilityOrchestrator:
                 cycle_started_at = _utc_now_iso()
                 started = time.monotonic()
                 should_retry_after_cleanup = False
+                kernel_shutdown_confirmed = False
 
                 try:
                     cycle_doc = pending_resource_doc or doc
@@ -891,11 +894,25 @@ class ReproducibilityOrchestrator:
                 finally:
                     try:
                         self._kernel_port.shutdown()
-                    except Exception as exc:  # noqa: BLE001
-                        message = str(exc).strip()
-                        kernel_shutdown_failures.append(
-                            message or f"{type(exc).__name__} (empty error message)"
-                        )
+                        kernel_shutdown_confirmed = True
+                    except Exception as first_exc:  # noqa: BLE001
+                        try:
+                            self._kernel_port.shutdown()
+                            kernel_shutdown_confirmed = True
+                            kernel_shutdown_recovered = True
+                        except Exception as second_exc:  # noqa: BLE001
+                            kernel_shutdown_confirmed = False
+                            unsafe_temp_dirs.add(copy_root)
+                            if venv_dir is not None:
+                                unsafe_temp_dirs.add(venv_dir)
+                            for exc in (first_exc, second_exc):
+                                message = str(exc).strip()
+                                kernel_shutdown_failures.append(
+                                    message or f"{type(exc).__name__} (empty error message)"
+                                )
+
+                if not kernel_shutdown_confirmed:
+                    break
 
                 # Clean dirty copy before attempting next cycle (preserving validated venv)
                 if copy_root not in cleaned_dirs:
@@ -906,15 +923,8 @@ class ReproducibilityOrchestrator:
                     if cleanup_succeeded:
                         cleaned_dirs.add(copy_root)
         finally:
-            try:
-                self._kernel_port.shutdown()
-            except Exception as exc:  # noqa: BLE001
-                message = str(exc).strip()
-                kernel_shutdown_failures.append(
-                    message or f"{type(exc).__name__} (empty error message)"
-                )
             for temp_dir in reversed(temp_dirs):
-                if temp_dir not in cleaned_dirs:
+                if temp_dir not in cleaned_dirs and temp_dir not in unsafe_temp_dirs:
                     try:
                         cleanup_succeeded = self._fs_port.cleanup_temp_dir(
                             temp_dir,
@@ -934,6 +944,13 @@ class ReproducibilityOrchestrator:
                 "One or more temporary directories could not be removed "
                 "after all cleanup attempts."
             )
+        if unsafe_temp_dirs:
+            notes.append(
+                "One or more temporary directories were preserved because "
+                "kernel termination could not be confirmed."
+            )
+        if kernel_shutdown_recovered and not kernel_shutdown_failures:
+            notes.append("Kernel shutdown recovered on second attempt.")
         if kernel_shutdown_failures:
             unique_shutdown_failures = tuple(dict.fromkeys(kernel_shutdown_failures))
             repeated_failure_count = (
@@ -967,6 +984,8 @@ class ReproducibilityOrchestrator:
             last_status = cycles[-1].status if cycles else ExecutionStatus.FAILED
             if not integrity_ok:
                 last_status = ExecutionStatus.ABORTED
+            elif unsafe_temp_dirs:
+                last_status = ExecutionStatus.FAILED
             notes.append("Execution failed or timed out across all cycles.")
             report = DocumentReport(
                 document_path=notebook_path,
@@ -992,6 +1011,9 @@ class ReproducibilityOrchestrator:
 
         if not integrity_ok:
             final_status = ExecutionStatus.ABORTED
+            exact_match = False
+        elif unsafe_temp_dirs:
+            final_status = ExecutionStatus.FAILED
             exact_match = False
         elif (
             cycles

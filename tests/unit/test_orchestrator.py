@@ -11,11 +11,12 @@ import pytest
 
 from nb_repro.domain.comparator import ComparisonResult
 from nb_repro.domain.exception_classifier import classify_error_output
-from nb_repro.adapters.secondary import kernel_adapter
+from nb_repro.adapters.secondary import kernel_adapter, local_kernel_backend
 from nb_repro.adapters.secondary.env_adapter import LocalEnvironmentAdapter
 from nb_repro.adapters.secondary.ipython_cell_transformer import IPythonCellTransformer
 from nb_repro.adapters.secondary.manifest_text_reader import UTF8ManifestTextReader
 from nb_repro.adapters.secondary.kernel_adapter import JupyterKernelAdapter
+from nb_repro.adapters.secondary.local_kernel_backend import LocalKernelBackend
 from nb_repro.domain.models import (
     BatchReport,
     CellOutput,
@@ -199,9 +200,11 @@ class FakeKernelPort:
         self,
         cell_handler: Callable[[int, CodeCell], CodeCell] | None = None,
         shutdown_error: Exception | None = None,
+        shutdown_handler: Callable[[int], None] | None = None,
     ) -> None:
         self._handler = cell_handler
         self._shutdown_error = shutdown_error
+        self._shutdown_handler = shutdown_handler
         self.start_calls: list[tuple[str, str, dict[str, str]]] = []
         self.executed_calls: list[tuple[int, CodeCell]] = []
         self.shutdown_calls = 0
@@ -233,6 +236,9 @@ class FakeKernelPort:
     def shutdown(self) -> None:
         self.is_running = False
         self.shutdown_calls += 1
+        if self._shutdown_handler is not None:
+            self._shutdown_handler(self.shutdown_calls)
+            return
         if self._shutdown_error is not None:
             raise self._shutdown_error
 
@@ -1110,6 +1116,72 @@ class TestOrchestratorStateMachine:
         assert kernel.shutdown_calls >= 2
         assert fs.active_temp_dirs == set()
 
+    def test_unconfirmed_shutdown_forces_failed_status_and_preserves_directories(self) -> None:
+        doc = _sample_valid_doc()
+        fs = FakeFileSystemPort(doc)
+        env = FakeEnvironmentPort(fs_port=fs)
+        kernel = FakeKernelPort(shutdown_error=OSError("persistent shutdown failure"))
+        orchestrator = ReproducibilityOrchestrator(
+            fs_port=fs,
+            env_port=env,
+            kernel_port=kernel,
+            cell_transformer=IPythonCellTransformer(),
+            manifest_text_reader=UTF8ManifestTextReader(),
+        )
+
+        report = orchestrator.verify_notebook(
+            notebook_path=doc.path,
+            config=RuntimeConfig(max_retries=0),
+            safety_confirmed=True,
+        )
+
+        assert report.exact_match is False
+        assert report.final_status is ExecutionStatus.FAILED
+        assert kernel.shutdown_calls == 2
+        assert fs.active_temp_dirs == {
+            fs.created_copies[0], f"{fs.created_copies[0]}_venv"
+        }
+        assert any("Kernel shutdown failed:" in note for note in report.notes)
+        assert any(
+            "preserved because kernel termination could not be confirmed" in note
+            for note in report.notes
+        )
+
+    def test_integrity_failure_takes_precedence_over_preserved_directories(self) -> None:
+        doc = _sample_valid_doc()
+        fs = FakeFileSystemPort(doc, dir_sha256="before_hash")
+        env = FakeEnvironmentPort(fs_port=fs)
+
+        def tamper_handler(_cycle: int, cell: CodeCell) -> CodeCell:
+            fs.dir_sha256 = "after_hash"
+            return cell
+
+        kernel = FakeKernelPort(
+            cell_handler=tamper_handler,
+            shutdown_error=OSError("persistent shutdown failure"),
+        )
+        orchestrator = ReproducibilityOrchestrator(
+            fs_port=fs,
+            env_port=env,
+            kernel_port=kernel,
+            cell_transformer=IPythonCellTransformer(),
+            manifest_text_reader=UTF8ManifestTextReader(),
+        )
+
+        report = orchestrator.verify_notebook(
+            notebook_path=doc.path,
+            config=RuntimeConfig(max_retries=0),
+            safety_confirmed=True,
+        )
+
+        assert report.final_status is ExecutionStatus.ABORTED
+        assert report.exact_match is False
+        assert fs.active_temp_dirs == {
+            fs.created_copies[0], f"{fs.created_copies[0]}_venv"
+        }
+        assert any("Kernel shutdown failed:" in note for note in report.notes)
+        assert any("preserved because kernel termination could not be confirmed" in note for note in report.notes)
+
     def test_exhausted_timeout_and_unexpected_error_cleanup_in_finally(self) -> None:
         doc = _sample_valid_doc()
         fs = FakeFileSystemPort(doc)
@@ -1136,17 +1208,23 @@ class TestOrchestratorStateMachine:
             safety_confirmed=True,
             output_dir="/out",
         )
-        assert report.final_status is ExecutionStatus.TIMEOUT
-        assert len(report.cycles) == 2
-        assert fs.active_temp_dirs == set()
+        assert report.final_status is ExecutionStatus.FAILED
+        assert report.exact_match is False
+        assert len(report.cycles) == 1
+        assert kernel_timeout.shutdown_calls == 2
+        assert len(fs.created_copies) == 1
+        expected_preserved = {fs.created_copies[0], f"{fs.created_copies[0]}_venv"}
+        assert fs.active_temp_dirs == expected_preserved
         assert len(fs.written_reports) == 1
         shutdown_notes = [note for note in report.notes if "Kernel shutdown failed:" in note]
         assert shutdown_notes == [
             "Kernel shutdown failed: OSError (empty error message) "
-            "(same message repeated 2 additional time(s))"
+            "(same message repeated 1 additional time(s))"
         ]
+        assert any("preserved because kernel termination could not be confirmed" in n for n in report.notes)
+        assert not any("could not be removed" in n for n in report.notes)
 
-        # Unexpected non-controlled exception still runs finally cleanup
+        # Unexpected non-controlled exception still runs 2 shutdown attempts and preserves unsafe dirs
         fs2 = FakeFileSystemPort(doc)
         env2 = FakeEnvironmentPort(fs_port=fs2)
 
@@ -1170,8 +1248,91 @@ class TestOrchestratorStateMachine:
                 config=RuntimeConfig(),
                 safety_confirmed=True,
             )
-        assert fs2.active_temp_dirs == set()
-        assert kernel_boom.shutdown_calls >= 1
+        assert kernel_boom.shutdown_calls == 2
+        expected_preserved_2 = {fs2.created_copies[0], f"{fs2.created_copies[0]}_venv"}
+        assert fs2.active_temp_dirs == expected_preserved_2
+
+    def test_shutdown_policy_recovers_on_second_attempt_and_preserves_after_cleaned_cycle(
+        self,
+    ) -> None:
+        doc = _sample_valid_doc()
+
+        # Case 1: first shutdown attempt fails, second succeeds -> continues retry and cleans all dirs
+        fs1 = FakeFileSystemPort(doc)
+        env1 = FakeEnvironmentPort(fs_port=fs1)
+
+        def fail_cycle_1_then_pass(cycle: int, cell: CodeCell) -> CodeCell:
+            if cycle == 1:
+                raise KernelExecutionError("transient crash")
+            return cell
+
+        def recover_on_second_shutdown(call_num: int) -> None:
+            if call_num == 1:
+                raise OSError("transient shutdown failure")
+
+        kernel1 = FakeKernelPort(
+            cell_handler=fail_cycle_1_then_pass,
+            shutdown_handler=recover_on_second_shutdown,
+        )
+        orchestrator1 = ReproducibilityOrchestrator(
+            fs_port=fs1,
+            env_port=env1,
+            kernel_port=kernel1,
+            cell_transformer=IPythonCellTransformer(),
+            manifest_text_reader=UTF8ManifestTextReader(),
+        )
+        report1 = orchestrator1.verify_notebook(
+            notebook_path="/repo/demo.ipynb",
+            config=RuntimeConfig(max_retries=1),
+            safety_confirmed=True,
+            output_dir="/out",
+        )
+        assert report1.final_status is ExecutionStatus.MATCHED
+        assert len(report1.cycles) == 2
+        assert kernel1.shutdown_calls == 3  # 2 in cycle 1 (recovery) + 1 in cycle 2 (no outer redundant call)
+        assert fs1.active_temp_dirs == set()
+        assert not any("Kernel shutdown failed:" in n for n in report1.notes)
+        assert "Kernel shutdown recovered on second attempt." in report1.notes
+
+        # Case 2: cycle 1 cleans its copy_root; cycle 2 fails both shutdown attempts ->
+        # cycle 1 copy_root stays cleaned, cycle 2 copy_root and shared venv_dir are preserved.
+        fs2 = FakeFileSystemPort(doc)
+        env2 = FakeEnvironmentPort(fs_port=fs2)
+
+        def always_crash(_cycle: int, _cell: CodeCell) -> CodeCell:
+            raise KernelExecutionError("crash")
+
+        def fail_from_cycle_2(call_num: int) -> None:
+            if call_num >= 2:
+                raise OSError("persistent shutdown failure")
+
+        kernel2 = FakeKernelPort(
+            cell_handler=always_crash,
+            shutdown_handler=fail_from_cycle_2,
+        )
+        orchestrator2 = ReproducibilityOrchestrator(
+            fs_port=fs2,
+            env_port=env2,
+            kernel_port=kernel2,
+            cell_transformer=IPythonCellTransformer(),
+            manifest_text_reader=UTF8ManifestTextReader(),
+        )
+        report2 = orchestrator2.verify_notebook(
+            notebook_path="/repo/demo.ipynb",
+            config=RuntimeConfig(max_retries=2),
+            safety_confirmed=True,
+            output_dir="/out",
+        )
+        assert len(report2.cycles) == 2
+        assert kernel2.shutdown_calls == 3  # 1 in cycle 1 + 2 in cycle 2
+        assert len(fs2.created_copies) == 2
+        cycle1_copy, cycle2_copy = fs2.created_copies
+        shared_venv = f"{cycle1_copy}_venv"
+        assert cycle1_copy not in fs2.active_temp_dirs
+        assert fs2.active_temp_dirs == {cycle2_copy, shared_venv}
+        assert any("Kernel shutdown failed: persistent shutdown failure" in n for n in report2.notes)
+        assert any("preserved because kernel termination could not be confirmed" in n for n in report2.notes)
+        assert not any("could not be removed" in n for n in report2.notes)
 
     def test_detects_original_directory_integrity_violation(self) -> None:
         doc = _sample_valid_doc()
@@ -1321,6 +1482,12 @@ class TestEnvAndKernelConsolidation:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         class _FakeClient:
+            def __init__(self) -> None:
+                self.loaded_connection_file: str | None = None
+
+            def load_connection_file(self, connection_file: str | None = None) -> None:
+                self.loaded_connection_file = connection_file
+
             async def start_channels(self) -> None:
                 pass
 
@@ -1333,12 +1500,10 @@ class TestEnvAndKernelConsolidation:
         class _FakeManager:
             def __init__(self) -> None:
                 self.start_kwargs: dict[str, Any] | None = None
+                self.connection_file = "/tmp/fake-kernel.json"
 
             async def start_kernel(self, **kwargs: Any) -> None:
                 self.start_kwargs = kwargs
-
-            def client(self) -> _FakeClient:
-                return _FakeClient()
 
             async def is_alive(self) -> bool:
                 return False
@@ -1347,8 +1512,10 @@ class TestEnvAndKernelConsolidation:
                 pass
 
         manager = _FakeManager()
-        monkeypatch.setattr(kernel_adapter, "AsyncKernelManager", lambda: manager)
-        adapter = JupyterKernelAdapter()
+        fake_client = _FakeClient()
+        monkeypatch.setattr(local_kernel_backend, "AsyncKernelManager", lambda: manager)
+        monkeypatch.setattr(kernel_adapter, "AsyncKernelClient", lambda: fake_client)
+        adapter = JupyterKernelAdapter(lifecycle=LocalKernelBackend())
 
         try:
             adapter.start("python", ".", {"PATH": "path"})
@@ -1358,8 +1525,10 @@ class TestEnvAndKernelConsolidation:
             assert manager.start_kwargs["stdin"] == subprocess.DEVNULL
             assert manager.start_kwargs["stdout"] == subprocess.DEVNULL
             assert manager.start_kwargs["stderr"] == subprocess.DEVNULL
+            assert fake_client.loaded_connection_file == "/tmp/fake-kernel.json"
         finally:
             adapter.shutdown()
+            adapter.shutdown()  # Idempotent second shutdown
 
     def test_build_clean_env_whitelist(self, tmp_path: Any) -> None:
         adapter = LocalEnvironmentAdapter()
@@ -1393,11 +1562,20 @@ class TestEnvAndKernelConsolidation:
             def stop_channels(self) -> None:
                 pass
 
-        class _FakeManager:
+        class _FakeLifecycle:
+            def start(
+                self,
+                python_executable: str,
+                cwd: str,
+                env: Mapping[str, str],
+                startup_timeout: float = 30.0,
+            ) -> str:
+                return "/tmp/fake.json"
+
             def is_alive(self) -> bool:
                 return True
 
-            def shutdown_kernel(self, now: bool = True) -> None:
+            def shutdown(self) -> None:
                 pass
 
         messages = [
@@ -1439,7 +1617,7 @@ class TestEnvAndKernelConsolidation:
         ]
 
         adapter = JupyterKernelAdapter()
-        adapter._km = _FakeManager()  # type: ignore[assignment]
+        adapter._lifecycle = _FakeLifecycle()  # type: ignore[assignment]
         adapter._kc = _FakeClient(messages)
 
         res = adapter.execute_cell(
@@ -1500,11 +1678,20 @@ class TestEnvAndKernelConsolidation:
             def stop_channels(self) -> None:
                 pass
 
-        class _FakeManager:
+        class _FakeLifecycle:
+            def start(
+                self,
+                python_executable: str,
+                cwd: str,
+                env: Mapping[str, str],
+                startup_timeout: float = 30.0,
+            ) -> str:
+                return "/tmp/fake.json"
+
             def is_alive(self) -> bool:
                 return True
 
-            def shutdown_kernel(self, now: bool = True) -> None:
+            def shutdown(self) -> None:
                 pass
 
             def cleanup_resources(self) -> None:
@@ -1512,7 +1699,7 @@ class TestEnvAndKernelConsolidation:
 
         # Case 1: stale messages ignored, idle arrives before execute_reply
         adapter = JupyterKernelAdapter()
-        adapter._km = _FakeManager()
+        adapter._lifecycle = _FakeLifecycle()
         adapter._kc = _SyncChannelClient(
             iopub_msgs=[
                 {
@@ -1553,7 +1740,7 @@ class TestEnvAndKernelConsolidation:
         assert cell.outputs == (CellOutput(output_type="stream", name="stdout", text="fresh\n"),)
 
         # Case 2: idle arrives without execute_reply -> must time out rather than completing early
-        adapter._km = _FakeManager()
+        adapter._lifecycle = _FakeLifecycle()
         adapter._kc = _SyncChannelClient(
             iopub_msgs=[
                 {
@@ -1570,6 +1757,665 @@ class TestEnvAndKernelConsolidation:
                 cell_timeout=0.15,
                 max_output_bytes=4096,
             )
+
+    def test_kernel_adapter_shutdown_propagates_critical_lifecycle_error(self) -> None:
+        class _BrokenChannelClient:
+            def stop_channels(self) -> None:
+                raise RuntimeError("channel close failed")
+
+        class _FailingLifecycle:
+            def start(
+                self,
+                python_executable: str,
+                cwd: str,
+                env: Mapping[str, str],
+                startup_timeout: float = 30.0,
+            ) -> str:
+                return "/tmp/fake.json"
+
+            def is_alive(self) -> bool:
+                return True
+
+            def shutdown(self) -> None:
+                raise KernelExecutionError("Process termination unconfirmed")
+
+        adapter = JupyterKernelAdapter(lifecycle=_FailingLifecycle())
+        adapter._kc = _BrokenChannelClient()
+
+        with pytest.raises(KernelExecutionError, match="Process termination unconfirmed"):
+            adapter.shutdown()
+        assert adapter._kc is None
+
+    def test_local_kernel_backend_raises_when_termination_unconfirmed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _StubbornManager:
+            async def is_alive(self) -> bool:
+                return True
+
+            async def shutdown_kernel(self, now: bool = True) -> None:
+                pass
+
+        backend = LocalKernelBackend()
+        backend._km = _StubbornManager()
+        backend._kernel_pid = 999999
+        monkeypatch.setattr(local_kernel_backend, "_collect_process_tree", lambda pid: ([], True))
+        monkeypatch.setattr(
+            local_kernel_backend,
+            "_kill_process_tree",
+            lambda pid, extra_targets=None: ([999999], True),
+        )
+
+        with pytest.raises(KernelExecutionError, match="999999"):
+            backend.shutdown()
+        assert backend._kernel_pid == 999999
+        assert backend._km is not None
+
+    def test_kill_process_tree_nonexistent_pid_is_not_tree_confirmation(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import psutil
+
+        def _raise_no_such(pid: int) -> Any:
+            raise psutil.NoSuchProcess(pid)
+
+        monkeypatch.setattr(local_kernel_backend.psutil, "Process", _raise_no_such)
+        targets, complete = local_kernel_backend._collect_process_tree(123456)
+        assert targets == []
+        assert complete is False
+
+        unconfirmed, kill_complete = local_kernel_backend._kill_process_tree(123456)
+        assert unconfirmed == [123456]
+        assert kill_complete is False
+
+    def test_nonexistent_parent_still_terminates_previously_captured_descendant(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import psutil
+
+        class _Descendant:
+            pid = 123457
+            terminated = False
+
+            def terminate(self) -> None:
+                self.terminated = True
+
+        descendant = _Descendant()
+
+        def _raise_no_such(pid: int) -> Any:
+            raise psutil.NoSuchProcess(pid)
+
+        monkeypatch.setattr(local_kernel_backend.psutil, "Process", _raise_no_such)
+        targets, complete = local_kernel_backend._collect_process_tree(123456)
+        assert targets == []
+        assert complete is False
+
+        monkeypatch.setattr(local_kernel_backend.psutil, "wait_procs", lambda procs, timeout=1.0: ([], []))
+        unconfirmed, kill_complete = local_kernel_backend._kill_process_tree(
+            123456, extra_targets=[descendant]  # type: ignore[list-item]
+        )
+        assert descendant.terminated is True
+        assert unconfirmed == [123456]
+        assert kill_complete is False
+
+    def test_collect_and_kill_process_tree_access_denied_on_parent(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import psutil
+
+        def _raise_access_denied(pid: int) -> Any:
+            raise psutil.AccessDenied(pid)
+
+        monkeypatch.setattr(local_kernel_backend.psutil, "Process", _raise_access_denied)
+        targets, complete = local_kernel_backend._collect_process_tree(4242)
+        assert targets == []
+        assert complete is False
+
+        unconfirmed, kill_complete = local_kernel_backend._kill_process_tree(4242)
+        assert unconfirmed == [4242]
+        assert kill_complete is False
+
+    def test_collect_and_kill_process_tree_access_denied_on_children(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import psutil
+
+        class _ParentProc:
+            pid = 4343
+
+            def children(self, recursive: bool = True) -> list[Any]:
+                raise psutil.AccessDenied(self.pid)
+
+            def terminate(self) -> None:
+                pass
+
+            def kill(self) -> None:
+                pass
+
+        parent = _ParentProc()
+        monkeypatch.setattr(local_kernel_backend.psutil, "Process", lambda pid: parent)
+        monkeypatch.setattr(
+            local_kernel_backend.psutil,
+            "wait_procs",
+            lambda procs, timeout=1.0: (list(procs), []),
+        )
+
+        targets, complete = local_kernel_backend._collect_process_tree(4343)
+        assert targets == [parent]
+        assert complete is False
+
+        unconfirmed, kill_complete = local_kernel_backend._kill_process_tree(4343)
+        assert unconfirmed == [4343]
+        assert kill_complete is False
+
+    def test_kill_process_tree_access_denied_on_terminate_still_running(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import psutil
+
+        class _DeniedProc:
+            pid = 4444
+
+            def children(self, recursive: bool = True) -> list[Any]:
+                return []
+
+            def terminate(self) -> None:
+                raise psutil.AccessDenied(self.pid)
+
+            def kill(self) -> None:
+                raise psutil.AccessDenied(self.pid)
+
+            def is_running(self) -> bool:
+                return True
+
+        proc = _DeniedProc()
+        monkeypatch.setattr(local_kernel_backend.psutil, "Process", lambda pid: proc)
+        monkeypatch.setattr(
+            local_kernel_backend.psutil,
+            "wait_procs",
+            lambda procs, timeout=1.0: ([], []),
+        )
+
+        unconfirmed, kill_complete = local_kernel_backend._kill_process_tree(4444)
+        assert unconfirmed == [4444]
+        assert kill_complete is True
+
+    def test_kill_process_tree_access_denied_confirmed_gone_afterwards(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import psutil
+
+        class _VanishingProc:
+            pid = 4545
+
+            def children(self, recursive: bool = True) -> list[Any]:
+                return []
+
+            def terminate(self) -> None:
+                raise psutil.AccessDenied(self.pid)
+
+            def kill(self) -> None:
+                raise psutil.AccessDenied(self.pid)
+
+        proc = _VanishingProc()
+        calls = {"count": 0}
+
+        def _process_factory(pid: int) -> Any:
+            calls["count"] += 1
+            if calls["count"] == 1:
+                return proc
+            raise psutil.NoSuchProcess(pid)
+
+        monkeypatch.setattr(local_kernel_backend.psutil, "Process", _process_factory)
+        monkeypatch.setattr(
+            local_kernel_backend.psutil,
+            "wait_procs",
+            lambda procs, timeout=1.0: (list(procs), []),
+        )
+
+        unconfirmed, kill_complete = local_kernel_backend._kill_process_tree(4545)
+        assert unconfirmed == []
+        assert kill_complete is True
+
+    def test_shutdown_preserves_refs_on_unknown_state_and_succeeds_on_retry(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _DummyLoop:
+            def __init__(self) -> None:
+                self.closed = False
+
+            def is_closed(self) -> bool:
+                return self.closed
+
+            def run_until_complete(self, coro: Any) -> Any:
+                import asyncio
+
+                tmp = asyncio.new_event_loop()
+                try:
+                    return tmp.run_until_complete(coro)
+                finally:
+                    tmp.close()
+
+            async def shutdown_asyncgens(self) -> None:
+                pass
+
+            def close(self) -> None:
+                self.closed = True
+
+        class _RetryableManager:
+            def __init__(self) -> None:
+                self.shutdown_calls = 0
+
+            async def is_alive(self) -> bool:
+                return self.shutdown_calls == 0
+
+            async def shutdown_kernel(self, now: bool = True) -> None:
+                self.shutdown_calls += 1
+
+            async def cleanup_resources(self) -> None:
+                pass
+
+        loop = _DummyLoop()
+        manager = _RetryableManager()
+        backend = LocalKernelBackend()
+        backend._km = manager
+        backend._kernel_pid = 4646
+        backend._loop = loop  # type: ignore[assignment]
+
+        state = {"attempt": 0}
+
+        def _collect_side_effect(pid: int) -> tuple[list[Any], bool]:
+            if state["attempt"] == 0:
+                return [], False
+            return [], True
+
+        def _kill_side_effect(
+            pid: int, extra_targets: list[Any] | None = None
+        ) -> tuple[list[int], bool]:
+            if state["attempt"] == 0:
+                return [4646], False
+            return [], True
+
+        monkeypatch.setattr(local_kernel_backend, "_collect_process_tree", _collect_side_effect)
+        monkeypatch.setattr(local_kernel_backend, "_kill_process_tree", _kill_side_effect)
+
+        # First attempt fails due to unknown state -> preserves all backend references
+        with pytest.raises(KernelExecutionError, match="4646"):
+            backend.shutdown()
+        assert backend._km is manager
+        assert backend._kernel_pid == 4646
+        assert backend._loop is loop
+        assert loop.closed is False
+
+        # Second attempt confirms termination -> releases all references and closes loop
+        state["attempt"] = 1
+        backend.shutdown()
+        assert backend._km is None
+        assert backend._kernel_pid is None
+        assert backend._loop is None
+        assert loop.closed is True
+
+    def test_shutdown_succeeds_when_shutdown_kernel_fails_but_psutil_confirms(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _FailingShutdownManager:
+            async def is_alive(self) -> bool:
+                return True
+
+            async def shutdown_kernel(self, now: bool = True) -> None:
+                raise RuntimeError("jupyter shutdown failed")
+
+        kill_calls: list[int] = []
+
+        def _fake_kill(pid: int, extra_targets: list[Any] | None = None) -> tuple[list[int], bool]:
+            kill_calls.append(pid)
+            return [], True
+
+        backend = LocalKernelBackend()
+        backend._km = _FailingShutdownManager()
+        backend._kernel_pid = 5151
+        monkeypatch.setattr(local_kernel_backend, "_collect_process_tree", lambda pid: ([], True))
+        monkeypatch.setattr(local_kernel_backend, "_kill_process_tree", _fake_kill)
+
+        backend.shutdown()
+        assert kill_calls == [5151]
+        assert backend._km is None
+        assert backend._kernel_pid is None
+        assert backend._loop is None
+
+    def test_shutdown_raises_and_preserves_refs_when_both_jupyter_and_psutil_fail(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _FailingShutdownManager:
+            async def is_alive(self) -> bool:
+                return True
+
+            async def shutdown_kernel(self, now: bool = True) -> None:
+                raise RuntimeError("jupyter shutdown failed")
+
+        def _failing_kill(pid: int, extra_targets: list[Any] | None = None) -> tuple[list[int], bool]:
+            raise OSError("psutil kill failed")
+
+        manager = _FailingShutdownManager()
+        backend = LocalKernelBackend()
+        backend._km = manager
+        backend._kernel_pid = 5252
+        monkeypatch.setattr(local_kernel_backend, "_collect_process_tree", lambda pid: ([], True))
+        monkeypatch.setattr(local_kernel_backend, "_kill_process_tree", _failing_kill)
+
+        with pytest.raises(KernelExecutionError, match="psutil kill failed"):
+            backend.shutdown()
+        assert backend._km is manager
+        assert backend._kernel_pid == 5252
+
+    def test_shutdown_preserves_refs_on_snapshot_failure_and_recovers_on_retry(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import psutil
+
+        class _QuietManager:
+            async def is_alive(self) -> bool:
+                return False
+
+            async def cleanup_resources(self) -> None:
+                pass
+
+        class _CompletedProc:
+            def __init__(self, pid: int) -> None:
+                self.pid = pid
+
+            def children(self, recursive: bool = True) -> list[Any]:
+                return []
+
+            def terminate(self) -> None:
+                pass
+
+            def kill(self) -> None:
+                pass
+
+        state = {"attempt": 0, "psutil_calls": 0}
+
+        def _process_factory(pid: int) -> Any:
+            state["psutil_calls"] += 1
+            if state["attempt"] == 0:
+                if state["psutil_calls"] == 1:
+                    raise OSError("transient procfs read error")
+                raise psutil.AccessDenied(pid)
+            return _CompletedProc(pid)
+
+        manager = _QuietManager()
+        backend = LocalKernelBackend()
+        backend._km = manager
+        backend._kernel_pid = 5353
+        monkeypatch.setattr(local_kernel_backend.psutil, "Process", _process_factory)
+        monkeypatch.setattr(
+            local_kernel_backend.psutil,
+            "wait_procs",
+            lambda procs, timeout=1.0: (list(procs), []),
+        )
+
+        # First attempt: initial snapshot raises OSError, and _kill_process_tree() cannot
+        # confirm termination due to AccessDenied -> raises and preserves references.
+        with pytest.raises(KernelExecutionError, match="5353"):
+            backend.shutdown()
+        assert backend._km is manager
+        assert backend._kernel_pid == 5353
+
+        # Second attempt: both initial snapshot and _kill_process_tree() inspect the
+        # process tree completely and confirm termination -> releases references.
+        state["attempt"] = 1
+        backend.shutdown()
+        assert backend._km is None
+        assert backend._kernel_pid is None
+
+    def test_shutdown_succeeds_when_initial_snapshot_fails_but_kill_confirms(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _QuietManager:
+            async def is_alive(self) -> bool:
+                return False
+
+            async def cleanup_resources(self) -> None:
+                pass
+
+        class _CompletedProc:
+            def __init__(self, pid: int) -> None:
+                self.pid = pid
+
+            def children(self, recursive: bool = True) -> list[Any]:
+                return []
+
+            def terminate(self) -> None:
+                pass
+
+            def kill(self) -> None:
+                pass
+
+        calls = {"count": 0}
+
+        def _process_factory(pid: int) -> Any:
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise OSError("transient initial snapshot error")
+            return _CompletedProc(pid)
+
+        backend = LocalKernelBackend()
+        backend._km = _QuietManager()
+        backend._kernel_pid = 5454
+        monkeypatch.setattr(local_kernel_backend.psutil, "Process", _process_factory)
+        monkeypatch.setattr(
+            local_kernel_backend.psutil,
+            "wait_procs",
+            lambda procs, timeout=1.0: (list(procs), []),
+        )
+
+        backend.shutdown()
+        assert calls["count"] == 2
+        assert backend._km is None
+        assert backend._kernel_pid is None
+
+    def test_shutdown_preserves_loop_ref_when_close_fails_and_retries(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _FlakyCloseLoop:
+            def __init__(self) -> None:
+                self.closed = False
+                self.close_attempts = 0
+
+            def is_closed(self) -> bool:
+                return self.closed
+
+            def run_until_complete(self, coro: Any) -> Any:
+                import asyncio
+
+                tmp = asyncio.new_event_loop()
+                try:
+                    return tmp.run_until_complete(coro)
+                finally:
+                    tmp.close()
+
+            async def shutdown_asyncgens(self) -> None:
+                pass
+
+            def close(self) -> None:
+                self.close_attempts += 1
+                if self.close_attempts == 1:
+                    raise RuntimeError("loop close transient failure")
+                self.closed = True
+
+        class _QuietManager:
+            async def is_alive(self) -> bool:
+                return False
+
+            async def cleanup_resources(self) -> None:
+                pass
+
+        loop = _FlakyCloseLoop()
+        backend = LocalKernelBackend()
+        backend._km = _QuietManager()
+        backend._kernel_pid = None
+        backend._loop = loop  # type: ignore[assignment]
+
+        # First shutdown: kernel termination confirmed, loop.close() fails ->
+        # _km and _kernel_pid cleared, _loop preserved, no KernelExecutionError raised.
+        backend.shutdown()
+        assert backend._km is None
+        assert backend._kernel_pid is None
+        assert backend._loop is loop
+        assert loop.is_closed() is False
+
+        # Second shutdown: retries closing the remaining open loop and clears _loop.
+        backend.shutdown()
+        assert loop.close_attempts == 2
+        assert loop.is_closed() is True
+        assert backend._loop is None
+
+    @pytest.mark.parametrize("failure_stage", ["capture", "termination"])
+    def test_shutdown_wraps_unexpected_tree_errors_preserves_refs_and_retries(
+        self, monkeypatch: pytest.MonkeyPatch, failure_stage: str
+    ) -> None:
+        class _DummyLoop:
+            def __init__(self) -> None:
+                self.closed = False
+
+            def is_closed(self) -> bool:
+                return self.closed
+
+            def run_until_complete(self, coro: Any) -> Any:
+                import asyncio
+                tmp = asyncio.new_event_loop()
+                try:
+                    return tmp.run_until_complete(coro)
+                finally:
+                    tmp.close()
+
+            async def shutdown_asyncgens(self) -> None:
+                pass
+
+            def close(self) -> None:
+                self.closed = True
+
+        class _Manager:
+            async def is_alive(self) -> bool:
+                return False
+
+            async def cleanup_resources(self) -> None:
+                pass
+
+        loop = _DummyLoop()
+        manager = _Manager()
+        backend = LocalKernelBackend()
+        backend._km = manager
+        backend._kernel_pid = 4747
+        backend._loop = loop  # type: ignore[assignment]
+        attempts = {"capture": 0, "termination": 0}
+
+        def _collect(pid: int) -> tuple[list[Any], bool]:
+            attempts["capture"] += 1
+            if failure_stage == "capture" and attempts["capture"] == 1:
+                raise RuntimeError("capture exploded")
+            return [], True
+
+        def _kill(pid: int, extra_targets: list[Any] | None = None) -> tuple[list[int], bool]:
+            attempts["termination"] += 1
+            if failure_stage == "capture" and attempts["termination"] == 1:
+                return [], False
+            if failure_stage == "termination" and attempts["termination"] == 1:
+                raise RuntimeError("termination exploded")
+            return [], True
+
+        monkeypatch.setattr(local_kernel_backend, "_collect_process_tree", _collect)
+        monkeypatch.setattr(local_kernel_backend, "_kill_process_tree", _kill)
+
+        expected_error = "capture exploded" if failure_stage == "capture" else "termination failed"
+        with pytest.raises(KernelExecutionError, match=expected_error):
+            backend.shutdown()
+        assert backend._km is manager
+        assert backend._kernel_pid == 4747
+        assert backend._loop is loop
+        assert loop.closed is False
+
+        backend.shutdown()
+        assert backend._km is None
+        assert backend._kernel_pid is None
+        assert backend._loop is None
+        assert loop.closed is True
+
+    def test_local_kernel_backend_applies_startup_timeout_to_start_kernel(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import asyncio
+
+        class _HangingManager:
+            def __init__(self) -> None:
+                self.cleaned = False
+
+            async def start_kernel(self, **kwargs: Any) -> None:
+                await asyncio.sleep(1.0)
+
+            async def is_alive(self) -> bool:
+                return False
+
+            async def cleanup_resources(self) -> None:
+                self.cleaned = True
+
+        manager = _HangingManager()
+        monkeypatch.setattr(local_kernel_backend, "AsyncKernelManager", lambda: manager)
+        backend = LocalKernelBackend()
+
+        with pytest.raises(TimeoutError):
+            backend.start("python", ".", {"PATH": "path"}, startup_timeout=0.05)
+        assert manager.cleaned is True
+        assert backend._km is None
+
+    def test_local_kernel_backend_cleans_up_manager_on_partial_start_failure(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _FailingStartManager:
+            def __init__(self) -> None:
+                self.cleaned = False
+
+            async def start_kernel(self, **kwargs: Any) -> None:
+                raise OSError("launch failed")
+
+            async def is_alive(self) -> bool:
+                return False
+
+            async def cleanup_resources(self) -> None:
+                self.cleaned = True
+
+        manager = _FailingStartManager()
+        monkeypatch.setattr(local_kernel_backend, "AsyncKernelManager", lambda: manager)
+        backend = LocalKernelBackend()
+
+        with pytest.raises(KernelExecutionError, match="launch failed"):
+            backend.start("python", ".", {"PATH": "path"}, startup_timeout=5.0)
+        assert manager.cleaned is True
+        assert backend._km is None
+
+    def test_local_kernel_backend_preserves_original_error_when_cleanup_fails(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _DoubleFailureManager:
+            async def start_kernel(self, **kwargs: Any) -> None:
+                raise OSError("original boom")
+
+            async def is_alive(self) -> bool:
+                return True
+
+            async def shutdown_kernel(self, now: bool = True) -> None:
+                raise RuntimeError("cleanup boom")
+
+        manager = _DoubleFailureManager()
+        monkeypatch.setattr(local_kernel_backend, "AsyncKernelManager", lambda: manager)
+        backend = LocalKernelBackend()
+
+        with pytest.raises(KernelExecutionError) as exc_info:
+            backend.start("python", ".", {"PATH": "path"}, startup_timeout=5.0)
+        msg = str(exc_info.value)
+        assert "original boom" in msg
+        assert "cleanup boom" in msg
+        assert backend._km is manager
 
     def test_cleanup_failure_is_reported_without_losing_execution_report(self) -> None:
         doc = _sample_valid_doc()

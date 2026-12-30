@@ -1,21 +1,20 @@
-"""Jupyter kernel execution adapter using AsyncKernelManager and psutil."""
+"""Jupyter kernel execution adapter using AsyncKernelClient and KernelLifecycle."""
 
 from __future__ import annotations
 
 import asyncio
 import gc
 import inspect
-import subprocess
 import sys
 import time
 from collections.abc import Mapping
 from queue import Empty
 from typing import Any
 
-import psutil
-from jupyter_client import AsyncKernelManager
-from jupyter_client.kernelspec import KernelSpec
+from jupyter_client import AsyncKernelClient
 
+from nb_repro.adapters.secondary.kernel_lifecycle import KernelLifecycle
+from nb_repro.adapters.secondary.local_kernel_backend import LocalKernelBackend
 from nb_repro.domain.models import (
     CellOutput,
     CodeCell,
@@ -96,56 +95,14 @@ def _truncate_output(output: CellOutput, remaining_bytes: int) -> CellOutput:
     return output
 
 
-def _collect_process_tree(pid: int) -> list[psutil.Process]:
-    """Snapshot a process and its recursive descendants before termination."""
-    try:
-        parent = psutil.Process(pid)
-    except (psutil.NoSuchProcess, psutil.AccessDenied):
-        return []
-
-    try:
-        children = parent.children(recursive=True)
-    except (psutil.NoSuchProcess, psutil.AccessDenied):
-        children = []
-
-    return [*children, parent]
-
-
-def _kill_process_tree(pid: int, extra_targets: list[psutil.Process] | None = None) -> None:
-    """Recursively terminate and kill a kernel process and all of its descendants."""
-    targets: list[psutil.Process] = []
-    seen_pids: set[int] = set()
-    for proc in _collect_process_tree(pid) + (extra_targets or []):
-        if proc.pid not in seen_pids:
-            seen_pids.add(proc.pid)
-            targets.append(proc)
-
-    if not targets:
-        return
-
-    for proc in targets:
-        try:
-            proc.terminate()
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            pass
-
-    _, alive = psutil.wait_procs(targets, timeout=1.0)
-    for proc in alive:
-        try:
-            proc.kill()
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            pass
-    if alive:
-        psutil.wait_procs(alive, timeout=1.0)
-
-
 class JupyterKernelAdapter:
-    """Manages an isolated jupyter_client AsyncKernelManager over a venv Python interpreter."""
+    """Manages an AsyncKernelClient connected to an external KernelLifecycle backend."""
 
-    def __init__(self) -> None:
-        self._km: Any = None
+    def __init__(self, lifecycle: KernelLifecycle | None = None) -> None:
+        self._lifecycle: KernelLifecycle = (
+            lifecycle if lifecycle is not None else LocalKernelBackend()
+        )
         self._kc: Any = None
-        self._kernel_pid: int | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
 
     def _run_coro(self, maybe_coro: Any) -> Any:
@@ -156,9 +113,7 @@ class JupyterKernelAdapter:
         return self._loop.run_until_complete(maybe_coro)
 
     def _is_kernel_alive(self) -> bool:
-        if self._km is None:
-            return False
-        return bool(self._run_coro(self._km.is_alive()))
+        return bool(self._lifecycle.is_alive())
 
     def start(
         self,
@@ -167,45 +122,46 @@ class JupyterKernelAdapter:
         env: Mapping[str, str],
         startup_timeout: float = 30.0,
     ) -> None:
-        """Start an isolated kernel with null stdin, sanitized env, and controlled event loop."""
+        """Start the kernel via lifecycle backend, connect AsyncKernelClient, and wait until ready."""
         self.shutdown()
 
         self._loop = _new_controlled_event_loop()
-        km = AsyncKernelManager()
-        km._kernel_spec = KernelSpec(  # noqa: SLF001
-            argv=[python_executable, "-m", "ipykernel_launcher", "-f", "{connection_file}"],
-            display_name="nb-repro-isolated",
-            language="python",
-        )
 
         try:
-            self._run_coro(
-                km.start_kernel(
-                    cwd=cwd,
-                    env=dict(env),
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
+            connection_file = self._lifecycle.start(
+                python_executable=python_executable,
+                cwd=cwd,
+                env=env,
+                startup_timeout=startup_timeout,
             )
-            self._km = km
-            self._kernel_pid = self._extract_pid(km)
-
-            kc = km.client()
+            kc = AsyncKernelClient()
+            kc.load_connection_file(connection_file)
             self._kc = kc
             self._run_coro(kc.start_channels())
             self._run_coro(kc.wait_for_ready(timeout=startup_timeout))
-        except TimeoutError:
-            self.shutdown()
-            raise
-        except RuntimeError as exc:
-            self.shutdown()
-            if "didn't respond" in str(exc).lower():
-                raise TimeoutError(f"Kernel startup timed out: {exc}") from exc
-            raise KernelExecutionError(f"Kernel failed to start: {exc}") from exc
         except Exception as exc:
-            self.shutdown()
-            raise KernelExecutionError(f"Kernel startup error: {exc}") from exc
+            cleanup_error: Exception | None = None
+            try:
+                self.shutdown()
+            except Exception as cleanup_exc:  # noqa: BLE001
+                cleanup_error = cleanup_exc
+
+            suffix = (
+                f" (cleanup also failed: {cleanup_error})"
+                if cleanup_error is not None
+                else ""
+            )
+            if isinstance(exc, TimeoutError):
+                if cleanup_error is not None:
+                    raise TimeoutError(f"{exc}{suffix}") from exc
+                raise
+            if isinstance(exc, RuntimeError) and "didn't respond" in str(exc).lower():
+                raise TimeoutError(f"Kernel startup timed out: {exc}{suffix}") from exc
+            if isinstance(exc, KernelExecutionError):
+                if cleanup_error is not None:
+                    raise KernelExecutionError(f"{exc}{suffix}") from exc
+                raise
+            raise KernelExecutionError(f"Kernel startup error: {exc}{suffix}") from exc
 
     def execute_cell(
         self,
@@ -214,7 +170,7 @@ class JupyterKernelAdapter:
         max_output_bytes: int,
     ) -> CodeCell:
         """Execute a single cell requiring both shell execute_reply and iopub status: idle."""
-        if self._km is None or self._kc is None:
+        if self._kc is None:
             raise KernelExecutionError("Kernel is not started.")
 
         msg_id = self._kc.execute(cell.source, allow_stdin=False)
@@ -434,18 +390,12 @@ class JupyterKernelAdapter:
         )
 
     def shutdown(self) -> None:
-        """Stop channels, shut down kernel, kill process tree, destroy ZMQ contexts, and close loop."""
+        """Stop channels, delegate kernel termination to lifecycle, destroy ZMQ context, and close loop."""
         kc = self._kc
-        km = self._km
-        pid = self._kernel_pid
         loop = self._loop
 
         self._kc = None
-        self._km = None
-        self._kernel_pid = None
         self._loop = None
-
-        snapshot_targets = _collect_process_tree(pid) if pid is not None else []
 
         def _run_with_loop(maybe_coro: Any) -> Any:
             if not inspect.isawaitable(maybe_coro):
@@ -471,43 +421,19 @@ class JupyterKernelAdapter:
             except Exception:  # noqa: BLE001
                 pass
 
-        if km is not None:
-            try:
-                is_alive = bool(_run_with_loop(km.is_alive()))
-                if is_alive:
-                    _run_with_loop(km.shutdown_kernel(now=True))
-                else:
-                    _run_with_loop(km.cleanup_resources())
-            except Exception:  # noqa: BLE001
-                pass
-            try:
-                km_ctx = getattr(km, "context", None)
-                if km_ctx is not None and not km_ctx.closed:
-                    km_ctx.destroy(linger=0)
-            except Exception:  # noqa: BLE001
-                pass
+        try:
+            self._lifecycle.shutdown()
+        finally:
+            if kc is not None:
+                del kc
+                gc.collect()
 
-        if pid is not None:
-            _kill_process_tree(pid, extra_targets=snapshot_targets)
-
-        if kc is not None or km is not None:
-            del kc
-            del km
-            gc.collect()
-
-        if loop is not None and not loop.is_closed():
-            try:
-                loop.run_until_complete(loop.shutdown_asyncgens())
-            except Exception:  # noqa: BLE001
-                pass
-            try:
-                loop.close()
-            except Exception:  # noqa: BLE001
-                pass
-
-    @staticmethod
-    def _extract_pid(km: Any) -> int | None:
-        provisioner = getattr(km, "provisioner", None)
-        process = getattr(provisioner, "process", None) if provisioner is not None else None
-        pid = getattr(process, "pid", None) if process is not None else None
-        return int(pid) if isinstance(pid, int) else None
+            if loop is not None and not loop.is_closed():
+                try:
+                    loop.run_until_complete(loop.shutdown_asyncgens())
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    loop.close()
+                except Exception:  # noqa: BLE001
+                    pass
