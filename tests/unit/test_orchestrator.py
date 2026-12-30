@@ -296,6 +296,70 @@ def _resource_doc(cells: tuple[CodeCell, ...]) -> NotebookDoc:
     )
 
 
+def _verify_resource_with_second_comparison(
+    monkeypatch: pytest.MonkeyPatch,
+    second_comparison: ComparisonResult | Callable[[str], ComparisonResult],
+) -> DocumentReport:
+    cell = CodeCell(
+        id="resource-cell",
+        index=0,
+        source='open("Data/core/Batting.csv")',
+    )
+    doc = _resource_doc((cell,))
+    fs = FakeFileSystemPort(doc, project_files=("data/core/Batting.csv",))
+    env = FakeEnvironmentPort(fs_port=fs)
+    kernel = FakeKernelPort(
+        cell_handler=lambda cycle, current: _resource_failure(
+            current, cycle, "Data/core/Batting.csv"
+        )
+    )
+    orchestrator = ReproducibilityOrchestrator(
+        fs_port=fs,
+        env_port=env,
+        kernel_port=kernel,
+        cell_transformer=IPythonCellTransformer(),
+        manifest_text_reader=UTF8ManifestTextReader(),
+    )
+    original_execute = orchestrator._notebook_cycle_executor.execute
+    execute_calls = 0
+
+    def execute_with_controlled_verification(
+        doc: NotebookDoc,
+        venv_python: str,
+        workdir: str,
+        env: Mapping[str, str],
+        config: RuntimeConfig,
+        doc_deadline: float,
+    ) -> ComparisonResult:
+        nonlocal execute_calls
+        execute_calls += 1
+        if execute_calls == 1:
+            return original_execute(
+                doc=doc,
+                venv_python=venv_python,
+                workdir=workdir,
+                env=env,
+                config=config,
+                doc_deadline=doc_deadline,
+            )
+        return (
+            second_comparison(workdir)
+            if callable(second_comparison)
+            else second_comparison
+        )
+
+    monkeypatch.setattr(
+        orchestrator._notebook_cycle_executor,
+        "execute",
+        execute_with_controlled_verification,
+    )
+    return orchestrator.verify_notebook(
+        notebook_path=doc.path,
+        config=RuntimeConfig(max_retries=0),
+        safety_confirmed=True,
+    )
+
+
 class TestOrchestratorStateMachine:
     """Verify nominal flow, skip flow, controlled-exception restart, and cleanup."""
 
@@ -638,7 +702,7 @@ class TestOrchestratorStateMachine:
                         cell_id="resource-cell",
                         index=0,
                         status=ExecutionStatus.MISMATCHED,
-                        matched=False,
+                        matched=True,
                         match_method=MatchMethod.UNMATCHED,
                         executed_outputs=(),
                     ),
@@ -672,6 +736,98 @@ class TestOrchestratorStateMachine:
             if item.category is InconsistencyCategory.RESOURCE
         )
         assert cycle_resource_inconsistency.resolution_status is ResolutionStatus.UNRESOLVED
+
+    def test_corrected_resource_path_still_failing_stays_unresolved(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        report = _verify_resource_with_second_comparison(
+            monkeypatch,
+            lambda workdir: ComparisonResult(
+                cell_results=(
+                    CellResult(
+                        cell_id="resource-cell",
+                        index=0,
+                        status=ExecutionStatus.FAILED,
+                        matched=True,
+                        match_method=MatchMethod.BY_ID,
+                        executed_outputs=(
+                            CellOutput(
+                                output_type="error",
+                                ename="FileNotFoundError",
+                                evalue=(
+                                    "[Errno 2] No such file or directory: "
+                                    f"'{os.path.join(workdir, 'data', 'core', 'Batting.csv')}'"
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+                total_cells=1,
+                matched_cells=0,
+                mismatched_cells=0,
+                failed_cells=1,
+                match_rate=0.0,
+                exact_match=False,
+            ),
+        )
+
+        resource = next(
+            item for item in report.inconsistencies
+            if item.category is InconsistencyCategory.RESOURCE
+        )
+        assert resource.resolution_status is ResolutionStatus.UNRESOLVED
+
+    def test_missing_second_comparison_result_stays_unresolved(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        report = _verify_resource_with_second_comparison(
+            monkeypatch,
+            ComparisonResult(
+                cell_results=(),
+                total_cells=0,
+                matched_cells=0,
+                mismatched_cells=0,
+                failed_cells=0,
+                match_rate=0.0,
+                exact_match=False,
+            ),
+        )
+
+        resource = next(
+            item for item in report.inconsistencies
+            if item.category is InconsistencyCategory.RESOURCE
+        )
+        assert resource.resolution_status is ResolutionStatus.UNRESOLVED
+
+    def test_matched_mismatch_resolves_original_resource_inconsistency(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        report = _verify_resource_with_second_comparison(
+            monkeypatch,
+            ComparisonResult(
+                cell_results=(
+                    CellResult(
+                        cell_id="resource-cell",
+                        index=0,
+                        status=ExecutionStatus.MISMATCHED,
+                        matched=False,
+                        match_method=MatchMethod.BY_ID,
+                    ),
+                ),
+                total_cells=1,
+                matched_cells=0,
+                mismatched_cells=1,
+                failed_cells=0,
+                match_rate=0.0,
+                exact_match=False,
+            ),
+        )
+
+        resource = next(
+            item for item in report.inconsistencies
+            if item.category is InconsistencyCategory.RESOURCE
+        )
+        assert resource.resolution_status is ResolutionStatus.RESOLVED
 
     @pytest.mark.parametrize(
         ("source", "project_files", "expected_status"),
