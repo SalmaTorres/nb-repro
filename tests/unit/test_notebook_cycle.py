@@ -9,9 +9,11 @@ import pytest
 from nb_repro.application import notebook_cycle
 from nb_repro.application.notebook_cycle import NotebookCycleExecutor
 from nb_repro.domain.models import (
+    CellOutput,
     CodeCell,
     ExecutionStatus,
     KernelExecutionError,
+    MatchMethod,
     NotebookDoc,
     RuntimeConfig,
 )
@@ -107,3 +109,88 @@ def test_kernel_errors_propagate_unchanged(error: Exception) -> None:
         )
     assert raised.value is error
     assert kernel.shutdown_calls == 0
+
+
+def test_executes_reordered_doc_and_compares_against_reference_doc_by_tracking_id() -> None:
+    out1 = (CellOutput(output_type="stream", name="stdout", text="1\n"),)
+    out2 = (CellOutput(output_type="stream", name="stdout", text="2\n"),)
+    orig_c0 = CodeCell(id=None, index=0, source="y = x + 1", outputs=out2, tracking_id="t0")
+    orig_c1 = CodeCell(id=None, index=1, source="x = 1", outputs=out1, tracking_id="t1")
+    reference_doc = NotebookDoc(path="orig.ipynb", cells=(orig_c0, orig_c1))
+
+    # Candidate executes c1 before c0 with modified outputs cleared.
+    candidate_doc = NotebookDoc(
+        path="cand.ipynb",
+        cells=(
+            replace(orig_c1, outputs=()),
+            replace(orig_c0, outputs=()),
+        ),
+    )
+
+    class _OutputKernel:
+        def __init__(self) -> None:
+            self.executed_order: list[str | None] = []
+
+        def start(self, **kwargs: object) -> None:
+            return None
+
+        def execute_cell(self, cell: CodeCell, cell_timeout: float, max_output_bytes: int) -> CodeCell:
+            self.executed_order.append(cell.tracking_id)
+            produced = out1 if cell.tracking_id == "t1" else out2
+            return replace(cell, outputs=produced, execution_count=len(self.executed_order))
+
+        def shutdown(self) -> None:
+            return None
+
+    kernel = _OutputKernel()
+    result = NotebookCycleExecutor(kernel).execute(
+        candidate_doc,
+        "target",
+        "work",
+        {},
+        RuntimeConfig(cell_timeout=5.0),
+        time.monotonic() + 30.0,
+        reference_doc=reference_doc,
+    )
+
+    assert kernel.executed_order == ["t1", "t0"]
+    assert result.exact_match
+    assert result.integrity_error is None
+    assert [r.match_method for r in result.cell_results] == [
+        MatchMethod.BY_TRACKING_ID,
+        MatchMethod.BY_TRACKING_ID,
+    ]
+    assert [r.index for r in result.cell_results] == [0, 1]
+
+
+def test_reference_doc_propagates_tracking_id_integrity_error() -> None:
+    reference_doc = NotebookDoc(
+        path="orig.ipynb",
+        cells=(
+            CodeCell(id="c0", index=0, source="a = 1", tracking_id="t0"),
+            CodeCell(id="c1", index=1, source="b = 2", tracking_id="t1"),
+        ),
+    )
+    candidate_doc = NotebookDoc(
+        path="cand.ipynb",
+        cells=(
+            CodeCell(id="c0", index=0, source="a = 1", tracking_id="dup"),
+            CodeCell(id="c1", index=1, source="b = 2", tracking_id="dup"),
+        ),
+    )
+
+    result = NotebookCycleExecutor(RecordingKernel()).execute(
+        candidate_doc,
+        "target",
+        "work",
+        {},
+        RuntimeConfig(cell_timeout=5.0),
+        time.monotonic() + 30.0,
+        reference_doc=reference_doc,
+    )
+
+    assert not result.exact_match
+    assert result.integrity_error is not None
+    assert "duplicate tracking_id" in result.integrity_error.lower()
+    assert result.mismatched_cells == 0
+    assert result.failed_cells == 0

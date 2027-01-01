@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, fields, is_dataclass
 from enum import StrEnum
@@ -29,12 +30,18 @@ def _freeze_value(value: Any) -> Any:
     return value
 
 
+def new_tracking_id() -> str:
+    """Return a unique internal cell tracking identifier independent of id, index, and source."""
+    return uuid.uuid4().hex
+
+
 def _to_json_value(value: Any) -> Any:
     """Recursively convert immutable domain objects into plain JSON-serializable structures."""
     if is_dataclass(value) and not isinstance(value, type):
         return {
             f.name: _to_json_value(getattr(value, f.name))
             for f in fields(value)
+            if not f.metadata.get("internal")
         }
     if isinstance(value, StrEnum):
         return value.value
@@ -74,6 +81,7 @@ class SkipReason(StrEnum):
 class MatchMethod(StrEnum):
     """Strategy used to pair an original cell with an executed cell."""
 
+    BY_TRACKING_ID = "tracking_id"
     BY_ID = "id"
     BY_INDEX_SOURCE = "index_source"
     UNMATCHED = "unmatched"
@@ -176,6 +184,7 @@ class CodeCell:
     outputs: tuple[CellOutput, ...] = ()
     cell_type: str = "code"
     metadata: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
+    tracking_id: str | None = field(default=None, metadata={"internal": True})
 
     def __post_init__(self) -> None:
         if self.index < 0:
@@ -191,6 +200,10 @@ class CodeCell:
             object.__setattr__(self, "outputs", tuple(self.outputs))
         else:
             raise TypeError("CodeCell.outputs must be a sequence of CellOutput.")
+        if self.tracking_id is not None and (
+            not isinstance(self.tracking_id, str) or not self.tracking_id.strip()
+        ):
+            raise ValueError("CodeCell.tracking_id must be a non-empty string when provided.")
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize cell into a plain dictionary."""

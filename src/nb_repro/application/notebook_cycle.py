@@ -25,6 +25,7 @@ class NotebookCycleExecutor:
         env: Mapping[str, str],
         config: RuntimeConfig,
         doc_deadline: float,
+        reference_doc: NotebookDoc | None = None,
     ) -> ComparisonResult:
         """Start the kernel, execute cells in order and compare with the reference."""
         remaining_before_start = max(0.1, doc_deadline - time.monotonic())
@@ -48,6 +49,17 @@ class NotebookCycleExecutor:
                 cell_timeout=cell_timeout,
                 max_output_bytes=config.max_output_bytes,
             )
+            if (
+                executed_cell.id != cell.id
+                or executed_cell.index != cell.index
+                or executed_cell.tracking_id != cell.tracking_id
+            ):
+                executed_cell = replace(
+                    executed_cell,
+                    id=cell.id,
+                    index=cell.index,
+                    tracking_id=cell.tracking_id,
+                )
             cell_durations[(executed_cell.id, executed_cell.index)] = (
                 time.monotonic() - cell_started
             )
@@ -61,7 +73,10 @@ class NotebookCycleExecutor:
             nbformat_minor=doc.nbformat_minor,
             sha256=doc.sha256,
         )
-        comparison = compare_notebooks(doc, executed_doc, rtol=config.rtol, atol=config.atol)
+        comparison_baseline = reference_doc if reference_doc is not None else doc
+        comparison = compare_notebooks(
+            comparison_baseline, executed_doc, rtol=config.rtol, atol=config.atol
+        )
         timed_results = tuple(
             replace(
                 result,

@@ -147,6 +147,14 @@ class LocalKernelBackend:
             self._loop = _new_controlled_event_loop()
         return self._loop.run_until_complete(maybe_coro)
 
+    def create_client(self) -> Any:
+        """Create a kernel client using the active manager's connection configuration."""
+        if self._km is None:
+            raise KernelExecutionError(
+                "Cannot create a kernel client before the kernel manager has started."
+            )
+        return self._km.client()
+
     def start(
         self,
         python_executable: str,

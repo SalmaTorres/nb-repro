@@ -33,6 +33,7 @@ class ComparisonResult:
     match_rate: float
     exact_match: bool
     unmatched_executed_indices: tuple[int, ...] = ()
+    integrity_error: str | None = None
 
 
 def _try_parse_finite_float(raw: object) -> float | None:
@@ -156,6 +157,48 @@ def _pair_executed_cell(
     return None, MatchMethod.UNMATCHED
 
 
+def _inspect_tracking_ids(cells: tuple[CodeCell, ...]) -> tuple[bool, bool, bool]:
+    """Return ``(any_present, all_present, has_duplicates)`` for a cell sequence."""
+    present = [cell.tracking_id for cell in cells if cell.tracking_id is not None]
+    any_present = bool(present)
+    all_present = len(present) == len(cells)
+    has_duplicates = len(set(present)) != len(present)
+    return any_present, all_present, has_duplicates
+
+
+def _integrity_error_result(
+    original_cells: tuple[CodeCell, ...],
+    executed_cells: tuple[CodeCell, ...],
+    reason: str,
+) -> ComparisonResult:
+    """Return an explicit non-matching ComparisonResult without silent fallback."""
+    results = tuple(
+        CellResult(
+            cell_id=orig_cell.id,
+            index=orig_cell.index,
+            status=ExecutionStatus.MISMATCHED,
+            matched=False,
+            match_method=MatchMethod.UNMATCHED,
+            original_outputs=orig_cell.outputs,
+            executed_outputs=(),
+            diff_summary=reason,
+        )
+        for orig_cell in original_cells
+    )
+    total = len(original_cells)
+    return ComparisonResult(
+        cell_results=results,
+        total_cells=total,
+        matched_cells=0,
+        mismatched_cells=0,
+        failed_cells=0,
+        match_rate=0.0,
+        exact_match=False,
+        unmatched_executed_indices=tuple(cell.index for cell in executed_cells),
+        integrity_error=reason,
+    )
+
+
 def compare_notebooks(
     original: NotebookDoc,
     executed: NotebookDoc,
@@ -163,14 +206,47 @@ def compare_notebooks(
     atol: float = 1e-8,
 ) -> ComparisonResult:
     """Compare outputs of original and executed notebooks cell-by-cell."""
+    original_cells = original.cells
     executed_cells = executed.cells
+
+    orig_any, orig_all, orig_dup = _inspect_tracking_ids(original_cells)
+    exec_any, exec_all, exec_dup = _inspect_tracking_ids(executed_cells)
+
+    use_tracking_id = False
+    if orig_dup or exec_dup:
+        return _integrity_error_result(
+            original_cells,
+            executed_cells,
+            "Tracking ID integrity error: duplicate tracking_id detected; "
+            "pairing rejected without fallback.",
+        )
+
+    if orig_any or exec_any:
+        orig_invalid = bool(original_cells) and not orig_all
+        exec_invalid = bool(executed_cells) and not exec_all
+        asymmetric = (
+            bool(original_cells) and bool(executed_cells) and (orig_any != exec_any)
+        )
+        if orig_invalid or exec_invalid or asymmetric:
+            return _integrity_error_result(
+                original_cells,
+                executed_cells,
+                "Tracking ID integrity error: partial or asymmetric tracking_id assignment; "
+                "pairing rejected without fallback.",
+            )
+        use_tracking_id = True
+
+    by_tracking_id: dict[str, int] = {}
     by_id: dict[str, deque[int]] = defaultdict(deque)
     by_index_source: dict[tuple[int, str], deque[int]] = defaultdict(deque)
 
     for pos, exec_cell in enumerate(executed_cells):
-        if exec_cell.id:
-            by_id[exec_cell.id].append(pos)
-        by_index_source[(exec_cell.index, exec_cell.source)].append(pos)
+        if use_tracking_id and exec_cell.tracking_id is not None:
+            by_tracking_id[exec_cell.tracking_id] = pos
+        else:
+            if exec_cell.id:
+                by_id[exec_cell.id].append(pos)
+            by_index_source[(exec_cell.index, exec_cell.source)].append(pos)
 
     used_exec_positions: set[int] = set()
     results: list[CellResult] = []
@@ -178,14 +254,28 @@ def compare_notebooks(
     mismatched_count = 0
     failed_count = 0
 
-    for orig_cell in original.cells:
-        exec_cell, method = _pair_executed_cell(
-            orig_cell=orig_cell,
-            executed_cells=executed_cells,
-            by_id=by_id,
-            by_index_source=by_index_source,
-            used_exec_positions=used_exec_positions,
-        )
+    for orig_cell in original_cells:
+        if use_tracking_id:
+            pos = (
+                by_tracking_id.get(orig_cell.tracking_id)
+                if orig_cell.tracking_id is not None
+                else None
+            )
+            if pos is not None and pos not in used_exec_positions:
+                used_exec_positions.add(pos)
+                exec_cell, method = executed_cells[pos], MatchMethod.BY_TRACKING_ID
+            else:
+                exec_cell, method = None, MatchMethod.UNMATCHED
+            unmatched_msg = "No matching executed cell found by tracking_id."
+        else:
+            exec_cell, method = _pair_executed_cell(
+                orig_cell=orig_cell,
+                executed_cells=executed_cells,
+                by_id=by_id,
+                by_index_source=by_index_source,
+                used_exec_positions=used_exec_positions,
+            )
+            unmatched_msg = "No matching executed cell found by id or (index, source)."
 
         if exec_cell is None:
             mismatched_count += 1
@@ -198,7 +288,7 @@ def compare_notebooks(
                     match_method=MatchMethod.UNMATCHED,
                     original_outputs=orig_cell.outputs,
                     executed_outputs=(),
-                    diff_summary="No matching executed cell found by id or (index, source).",
+                    diff_summary=unmatched_msg,
                 )
             )
             continue

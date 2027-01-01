@@ -15,6 +15,7 @@ from nb_repro.application.manifest_constraint_resolver import (
 )
 from nb_repro.application.notebook_cycle import NotebookCycleExecutor
 from nb_repro.application.resource_resolution import ResourceResolutionService
+from nb_repro.application.state_resolution import StateResolutionService
 
 from nb_repro.domain.comparator import ComparisonResult
 from nb_repro.domain.exception_classifier import (
@@ -62,7 +63,20 @@ def _extract_cycle_inconsistencies(
     *,
     classified_failure: ClassifiedFailure | None = None,
     classified_inconsistency: Inconsistency | None = None,
+    integrity_error: str | None = None,
 ) -> tuple[Inconsistency, ...]:
+    if integrity_error is not None:
+        return (
+            Inconsistency(
+                category=InconsistencyCategory.UNKNOWN,
+                manifestation="ComparisonIntegrityError",
+                evidence={"integrity_error": integrity_error},
+                resolution_status=ResolutionStatus.UNRESOLVED,
+                cycle_number=cycle_number,
+                detail=integrity_error,
+            ),
+        )
+
     findings: list[Inconsistency] = []
     classified_replaced = False
 
@@ -142,6 +156,133 @@ def _extract_cycle_inconsistencies(
     return tuple(findings)
 
 
+def _find_inconsistency_cell_result(
+    inconsistency: Inconsistency,
+    original_doc: NotebookDoc,
+    candidate_doc: NotebookDoc,
+    cell_results: tuple[CellResult, ...],
+) -> CellResult | None:
+    if inconsistency.cell_id is None and inconsistency.cell_index is None:
+        return None
+
+    original_cells = [
+        (position, cell)
+        for position, cell in enumerate(original_doc.cells)
+        if (
+            inconsistency.cell_id is None
+            or cell.id == inconsistency.cell_id
+        )
+        and (
+            inconsistency.cell_index is None
+            or cell.index == inconsistency.cell_index
+        )
+    ]
+    if len(original_cells) != 1:
+        return None
+
+    original_position, original_cell = original_cells[0]
+    tracking_id = original_cell.tracking_id
+    if tracking_id is None:
+        return None
+    if sum(cell.tracking_id == tracking_id for cell in original_doc.cells) != 1:
+        return None
+    if sum(cell.tracking_id == tracking_id for cell in candidate_doc.cells) != 1:
+        return None
+    if original_position >= len(cell_results):
+        return None
+
+    result = cell_results[original_position]
+    if (
+        result.cell_id != original_cell.id
+        or result.index != original_cell.index
+        or result.match_method is not MatchMethod.BY_TRACKING_ID
+    ):
+        return None
+    return result
+
+
+def _resolve_verified_secondary_state_inconsistencies(
+    all_inconsistencies: list[Inconsistency],
+    cycles: list[CycleRecord],
+    *,
+    target_inconsistency: Inconsistency,
+    original_doc: NotebookDoc,
+    candidate_doc: NotebookDoc,
+    candidate_cell_results: tuple[CellResult, ...],
+    candidate_order: tuple[int, ...],
+    integrity_error: str | None,
+) -> tuple[list[Inconsistency], list[CycleRecord]]:
+    detection_cycle = target_inconsistency.cycle_number
+    if detection_cycle is None or integrity_error is not None:
+        return all_inconsistencies, cycles
+
+    updates: dict[int, Inconsistency] = {}
+    for inconsistency in all_inconsistencies:
+        if (
+            inconsistency is target_inconsistency
+            or inconsistency.category is not InconsistencyCategory.EXECUTION_STATE
+            or inconsistency.cycle_number != detection_cycle
+            or inconsistency.resolution_status is not ResolutionStatus.DETECTED
+        ):
+            continue
+
+        result = _find_inconsistency_cell_result(
+            inconsistency,
+            original_doc,
+            candidate_doc,
+            candidate_cell_results,
+        )
+        if (
+            result is None
+            or result.status is not ExecutionStatus.MATCHED
+            or result.match_method is not MatchMethod.BY_TRACKING_ID
+        ):
+            continue
+
+        evidence = dict(inconsistency.evidence)
+        evidence.update(
+            {
+                "candidate_order": list(candidate_order),
+                "cell_outcome": "matched",
+                "verification_match_method": result.match_method.value,
+                "verification_reason": "execution_state_resolved",
+            }
+        )
+        updates[id(inconsistency)] = replace(
+            inconsistency,
+            resolution_status=ResolutionStatus.RESOLVED,
+            detail=(
+                "Execution state inconsistency resolved and verified after reordering: "
+                "the original cell now matches."
+            ),
+            evidence=evidence,
+        )
+
+    if not updates:
+        return all_inconsistencies, cycles
+
+    updated_inconsistencies = [
+        updates.get(id(item), item) for item in all_inconsistencies
+    ]
+    updated_cycles: list[CycleRecord] = []
+    for cycle in cycles:
+        if cycle.cycle_number != detection_cycle or not any(
+            id(item) in updates for item in cycle.inconsistencies
+        ):
+            updated_cycles.append(cycle)
+            continue
+        updated_cycles.append(
+            replace(
+                cycle,
+                inconsistencies=tuple(
+                    updates.get(id(item), item) for item in cycle.inconsistencies
+                ),
+            )
+        )
+
+    return updated_inconsistencies, updated_cycles
+
+
 class ReproducibilityOrchestrator:
     """Coordinates validation, isolated execution, dependency treatment, comparison, and cleanup."""
 
@@ -161,6 +302,7 @@ class ReproducibilityOrchestrator:
         self._cell_transformer = cell_transformer
         self._notebook_cycle_executor = NotebookCycleExecutor(kernel_port)
         self._resource_resolution_service = ResourceResolutionService(fs_port)
+        self._state_resolution_service = StateResolutionService(cell_transformer)
         self._registry_port = registry_port
         self._manifest_constraint_resolver = ManifestConstraintResolver(env_port, manifest_text_reader)
         self._dependency_resolution_service = (
@@ -369,9 +511,20 @@ class ReproducibilityOrchestrator:
         installed_dependencies: list[str] = []
         temp_dirs: list[str] = []
         attempted_modules: set[str] = set()
+        attempted_orders: set[tuple[str, ...]] = set()
         pending_dependency: tuple[ClassifiedFailure, Inconsistency] | None = None
         pending_resource: tuple[ClassifiedFailure, Inconsistency, str] | None = None
         pending_resource_doc: NotebookDoc | None = None
+        pending_state: (
+            tuple[
+                ClassifiedFailure,
+                Inconsistency,
+                tuple[int, ...],
+                frozenset[tuple[str | None, int]],
+            ]
+            | None
+        ) = None
+        pending_state_doc: NotebookDoc | None = None
         last_comparison: ComparisonResult | None = None
         cleaned_dirs: set[str] = set()
         unsafe_temp_dirs: set[str] = set()
@@ -392,6 +545,7 @@ class ReproducibilityOrchestrator:
                     attempt > max_diagnostic_cycles
                     and pending_dependency is None
                     and pending_resource is None
+                    and pending_state is None
                 ):
                     break
 
@@ -452,15 +606,26 @@ class ReproducibilityOrchestrator:
                 kernel_shutdown_confirmed = False
 
                 try:
-                    cycle_doc = pending_resource_doc or doc
-                    comparison = self._notebook_cycle_executor.execute(
-                        doc=cycle_doc,
-                        venv_python=venv_python,
-                        workdir=workdir,
-                        env=clean_env,
-                        config=config,
-                        doc_deadline=doc_deadline,
-                    )
+                    cycle_doc = pending_resource_doc or pending_state_doc or doc
+                    if pending_state_doc is not None:
+                        comparison = self._notebook_cycle_executor.execute(
+                            doc=cycle_doc,
+                            venv_python=venv_python,
+                            workdir=workdir,
+                            env=clean_env,
+                            config=config,
+                            doc_deadline=doc_deadline,
+                            reference_doc=doc,
+                        )
+                    else:
+                        comparison = self._notebook_cycle_executor.execute(
+                            doc=cycle_doc,
+                            venv_python=venv_python,
+                            workdir=workdir,
+                            env=clean_env,
+                            config=config,
+                            doc_deadline=doc_deadline,
+                        )
                     last_comparison = comparison
 
                     classified_failure = (
@@ -674,7 +839,168 @@ class ReproducibilityOrchestrator:
 
                     classified_inconsistency: Inconsistency | None = None
 
-                    if comparison.exact_match:
+                    if pending_state is not None:
+                        (
+                            pending_failure,
+                            pending_inc,
+                            _candidate_order,
+                            prev_matched_keys,
+                        ) = pending_state
+                        state_cell_result = next(
+                            (
+                                result
+                                for result in comparison.cell_results
+                                if result.index == pending_failure.cell_index
+                                and (
+                                    pending_failure.cell_id is None
+                                    or result.cell_id == pending_failure.cell_id
+                                )
+                            ),
+                            None,
+                        )
+                        regressed_cells = [
+                            (result.cell_id, result.index)
+                            for result in comparison.cell_results
+                            if (result.cell_id, result.index) in prev_matched_keys
+                            and result.status is not ExecutionStatus.MATCHED
+                        ]
+
+                        verified_status = ResolutionStatus.UNRESOLVED
+                        verification_detail = (
+                            "Cell reordering could not be verified; the execution state "
+                            "inconsistency remains unresolved."
+                        )
+                        extra_state_ev: dict[str, object] = {}
+
+                        if comparison.integrity_error is not None:
+                            verification_detail = (
+                                "Cell reordering rejected due to comparison integrity error: "
+                                f"{comparison.integrity_error}"
+                            )
+                            extra_state_ev["verification_reason"] = "integrity_error"
+                            pending_state_doc = None
+                        elif regressed_cells:
+                            verification_detail = (
+                                "Cell reordering rejected: regression detected in previously "
+                                f"matched cell(s) {regressed_cells}."
+                            )
+                            extra_state_ev["verification_reason"] = "regression_in_matched_cell"
+                            extra_state_ev["regressed_cells"] = [list(c) for c in regressed_cells]
+                            pending_state_doc = None
+                        elif state_cell_result is None:
+                            verification_detail = (
+                                "Cell reordering rejected: target cell missing from comparison."
+                            )
+                            extra_state_ev["verification_reason"] = "target_cell_missing"
+                            pending_state_doc = None
+                        elif state_cell_result.status is ExecutionStatus.FAILED:
+                            err_out = next(
+                                (
+                                    out
+                                    for out in state_cell_result.executed_outputs
+                                    if out.output_type == "error"
+                                ),
+                                None,
+                            )
+                            if err_out is not None:
+                                current_failure = classify_error_output(
+                                    err_out.ename,
+                                    err_out.evalue,
+                                    cell_id=state_cell_result.cell_id,
+                                    cell_index=state_cell_result.index,
+                                )
+                                if current_failure.category is not InconsistencyCategory.EXECUTION_STATE:
+                                    verified_status = ResolutionStatus.RESOLVED
+                                    verification_detail = (
+                                        "Execution state inconsistency resolved after reordering: "
+                                        f"execution progressed to {current_failure.ename}."
+                                    )
+                                    extra_state_ev["verification_reason"] = "progressed_to_other_error"
+                                    extra_state_ev["cell_outcome"] = "failed_other_category"
+                                else:
+                                    verification_detail = (
+                                        "Execution state inconsistency persists after reordering: "
+                                        f"{current_failure.ename}: {current_failure.evalue}"
+                                    )
+                                    extra_state_ev["verification_reason"] = "execution_state_persists"
+                                    pending_state_doc = None
+                            else:
+                                verification_detail = (
+                                    "Execution state inconsistency remains unresolved after "
+                                    "reordering: target cell still failed."
+                                )
+                                extra_state_ev["verification_reason"] = "target_cell_failed"
+                                pending_state_doc = None
+                        elif (
+                            state_cell_result.status is ExecutionStatus.MATCHED
+                            or (
+                                state_cell_result.status is ExecutionStatus.MISMATCHED
+                                and state_cell_result.match_method is not MatchMethod.UNMATCHED
+                            )
+                        ):
+                            verified_status = ResolutionStatus.RESOLVED
+                            cell_outcome = (
+                                "matched"
+                                if state_cell_result.status is ExecutionStatus.MATCHED
+                                else "mismatched"
+                            )
+                            extra_state_ev["verification_reason"] = "execution_state_resolved"
+                            extra_state_ev["cell_outcome"] = cell_outcome
+                            if cell_outcome == "mismatched":
+                                verification_detail = (
+                                    "Execution state inconsistency resolved after reordering: "
+                                    "the error disappeared, though cell output differs from the "
+                                    "original notebook (MISMATCHED)."
+                                )
+                            else:
+                                verification_detail = (
+                                    "Execution state inconsistency resolved and verified after "
+                                    "reordering: the original cell now matches."
+                                )
+
+                        merged_ev = dict(pending_inc.evidence)
+                        merged_ev.update(extra_state_ev)
+                        updated_state_inc = replace(
+                            pending_inc,
+                            resolution_status=verified_status,
+                            detail=verification_detail,
+                            evidence=merged_ev,
+                        )
+                        all_inconsistencies = [
+                            updated_state_inc if item is pending_inc else item
+                            for item in all_inconsistencies
+                        ]
+                        cycles = [
+                            replace(
+                                cycle,
+                                inconsistencies=tuple(
+                                    updated_state_inc if item is pending_inc else item
+                                    for item in cycle.inconsistencies
+                                ),
+                            )
+                            if any(item is pending_inc for item in cycle.inconsistencies)
+                            else cycle
+                            for cycle in cycles
+                        ]
+                        all_inconsistencies, cycles = (
+                            _resolve_verified_secondary_state_inconsistencies(
+                                all_inconsistencies,
+                                cycles,
+                                target_inconsistency=pending_inc,
+                                original_doc=doc,
+                                candidate_doc=cycle_doc,
+                                candidate_cell_results=comparison.cell_results,
+                                candidate_order=_candidate_order,
+                                integrity_error=comparison.integrity_error,
+                            )
+                        )
+                        pending_state = None
+
+                    if comparison.integrity_error is not None:
+                        cycle_status = ExecutionStatus.FAILED
+                        cycle_err = comparison.integrity_error
+                        should_retry_after_cleanup = False
+                    elif comparison.exact_match:
                         cycle_status = ExecutionStatus.MATCHED
                         cycle_err = None
                     elif comparison.failed_cells > 0:
@@ -795,6 +1121,44 @@ class ReproducibilityOrchestrator:
                                 should_retry_after_cleanup = True
                             else:
                                 should_retry_after_cleanup = False
+                        elif (
+                            classified_failure is not None
+                            and classified_failure.category is InconsistencyCategory.EXECUTION_STATE
+                        ):
+                            state_result = self._state_resolution_service.prepare_reorder(
+                                doc=cycle_doc,
+                                failure=classified_failure,
+                                attempted_orders=attempted_orders,
+                            )
+                            classified_inconsistency = classified_failure.to_inconsistency(
+                                cycle_number=attempt,
+                                resolution_status=ResolutionStatus.UNRESOLVED,
+                                detail=state_result.detail,
+                                extra_evidence=state_result.evidence,
+                            )
+                            if (
+                                state_result.prepared
+                                and state_result.candidate_doc is not None
+                                and attempt <= max_diagnostic_cycles
+                            ):
+                                attempted_orders.add(state_result.candidate_signature)
+                                prev_matched_keys = frozenset(
+                                    (r.cell_id, r.index)
+                                    for r in comparison.cell_results
+                                    if r.status is ExecutionStatus.MATCHED
+                                )
+                                pending_state_doc = state_result.candidate_doc
+                                pending_state = (
+                                    classified_failure,
+                                    classified_inconsistency,
+                                    state_result.candidate_order,
+                                    prev_matched_keys,
+                                )
+                                should_retry_after_cleanup = True
+                            else:
+                                pending_state = None
+                                pending_state_doc = None
+                                should_retry_after_cleanup = False
                         elif classified_failure is not None:
                             extra_ev = (
                                 {"decision": "max_retries_exhausted"}
@@ -825,6 +1189,7 @@ class ReproducibilityOrchestrator:
                         cycle_number=attempt,
                         classified_failure=classified_failure,
                         classified_inconsistency=classified_inconsistency,
+                        integrity_error=comparison.integrity_error,
                     )
                     all_inconsistencies.extend(cycle_inconsistencies)
 
@@ -846,6 +1211,8 @@ class ReproducibilityOrchestrator:
                         break
 
                 except TimeoutError as exc:
+                    pending_state = None
+                    pending_state_doc = None
                     duration = time.monotonic() - started
                     timeout_inc = Inconsistency(
                         category=InconsistencyCategory.UNKNOWN,
@@ -870,6 +1237,8 @@ class ReproducibilityOrchestrator:
                     if time.monotonic() >= doc_deadline:
                         break
                 except KernelExecutionError as exc:
+                    pending_state = None
+                    pending_state_doc = None
                     duration = time.monotonic() - started
                     kernel_inc = Inconsistency(
                         category=InconsistencyCategory.UNKNOWN,
@@ -1025,6 +1394,13 @@ class ReproducibilityOrchestrator:
         ):
             final_status = cycles[-1].status
             exact_match = False
+        elif last_comparison.integrity_error is not None:
+            final_status = ExecutionStatus.FAILED
+            exact_match = False
+            notes.append(
+                f"Comparison integrity error: {last_comparison.integrity_error} "
+                "(match_rate=0.0 does not indicate output irreproducibility)."
+            )
         elif last_comparison.exact_match:
             final_status = ExecutionStatus.MATCHED
             exact_match = True

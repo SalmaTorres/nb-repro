@@ -23,6 +23,7 @@ from nb_repro.domain.models import (
     CellOutput,
     CodeCell,
     DocumentReport,
+    new_tracking_id,
     NotebookDoc,
     NotebookReadError,
     WorkdirLimitError,
@@ -414,6 +415,7 @@ class FsAdapter:
                 outputs=outputs,
                 cell_type=cell_type,
                 metadata=cell_metadata,
+                tracking_id=new_tracking_id(),
             )
             all_cells.append(domain_cell)
             if cell_type == "code":

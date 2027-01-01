@@ -11,8 +11,6 @@ from collections.abc import Mapping
 from queue import Empty
 from typing import Any
 
-from jupyter_client import AsyncKernelClient
-
 from nb_repro.adapters.secondary.kernel_lifecycle import KernelLifecycle
 from nb_repro.adapters.secondary.local_kernel_backend import LocalKernelBackend
 from nb_repro.domain.models import (
@@ -128,14 +126,13 @@ class JupyterKernelAdapter:
         self._loop = _new_controlled_event_loop()
 
         try:
-            connection_file = self._lifecycle.start(
+            self._lifecycle.start(
                 python_executable=python_executable,
                 cwd=cwd,
                 env=env,
                 startup_timeout=startup_timeout,
             )
-            kc = AsyncKernelClient()
-            kc.load_connection_file(connection_file)
+            kc = self._lifecycle.create_client()
             self._kc = kc
             self._run_coro(kc.start_channels())
             self._run_coro(kc.wait_for_ready(timeout=startup_timeout))
@@ -387,6 +384,7 @@ class JupyterKernelAdapter:
             outputs=tuple(outputs),
             cell_type=cell.cell_type,
             metadata=cell.metadata,
+            tracking_id=cell.tracking_id,
         )
 
     def shutdown(self) -> None:

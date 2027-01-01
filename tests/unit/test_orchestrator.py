@@ -1559,16 +1559,78 @@ class TestOrchestratorStateMachine:
 class TestEnvAndKernelConsolidation:
     """Verify clean env whitelist and iopub consolidation/truncation rules."""
 
+    def test_local_kernel_backend_create_client_uses_started_manager(self) -> None:
+        expected_client = object()
+
+        class _Manager:
+            def __init__(self) -> None:
+                self.client_calls = 0
+
+            def client(self) -> object:
+                self.client_calls += 1
+                return expected_client
+
+        manager = _Manager()
+        backend = LocalKernelBackend()
+        backend._km = manager
+
+        assert backend.create_client() is expected_client
+        assert manager.client_calls == 1
+
+    def test_local_kernel_backend_create_client_requires_started_manager(self) -> None:
+        backend = LocalKernelBackend()
+
+        with pytest.raises(KernelExecutionError, match="before the kernel manager has started"):
+            backend.create_client()
+
+    def test_kernel_adapter_uses_client_created_by_lifecycle(self) -> None:
+        events: list[str] = []
+
+        class _Client:
+            async def start_channels(self) -> None:
+                events.append("start_channels")
+
+            async def wait_for_ready(self, timeout: float) -> None:
+                assert timeout > 0
+                events.append("wait_for_ready")
+
+            def stop_channels(self) -> None:
+                events.append("stop_channels")
+
+        client = _Client()
+
+        class _Lifecycle:
+            client_calls = 0
+
+            def start(self, **kwargs: Any) -> str:
+                return "unused-connection-file"
+
+            def create_client(self) -> _Client:
+                self.client_calls += 1
+                return client
+
+            def shutdown(self) -> None:
+                events.append("shutdown")
+
+        lifecycle = _Lifecycle()
+        adapter = JupyterKernelAdapter(lifecycle=lifecycle)
+        adapter.start("python", ".", {})
+        assert adapter._kc is client
+        adapter.shutdown()
+
+        assert lifecycle.client_calls == 1
+        assert events == [
+            "shutdown",
+            "start_channels",
+            "wait_for_ready",
+            "stop_channels",
+            "shutdown",
+        ]
+
     def test_kernel_adapter_redirects_all_kernel_standard_streams(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         class _FakeClient:
-            def __init__(self) -> None:
-                self.loaded_connection_file: str | None = None
-
-            def load_connection_file(self, connection_file: str | None = None) -> None:
-                self.loaded_connection_file = connection_file
-
             async def start_channels(self) -> None:
                 pass
 
@@ -1578,10 +1640,15 @@ class TestEnvAndKernelConsolidation:
             def stop_channels(self) -> None:
                 pass
 
+        fake_client = _FakeClient()
+
         class _FakeManager:
             def __init__(self) -> None:
                 self.start_kwargs: dict[str, Any] | None = None
                 self.connection_file = "/tmp/fake-kernel.json"
+
+            def client(self) -> _FakeClient:
+                return fake_client
 
             async def start_kernel(self, **kwargs: Any) -> None:
                 self.start_kwargs = kwargs
@@ -1593,9 +1660,7 @@ class TestEnvAndKernelConsolidation:
                 pass
 
         manager = _FakeManager()
-        fake_client = _FakeClient()
         monkeypatch.setattr(local_kernel_backend, "AsyncKernelManager", lambda: manager)
-        monkeypatch.setattr(kernel_adapter, "AsyncKernelClient", lambda: fake_client)
         adapter = JupyterKernelAdapter(lifecycle=LocalKernelBackend())
 
         try:
@@ -1606,7 +1671,6 @@ class TestEnvAndKernelConsolidation:
             assert manager.start_kwargs["stdin"] == subprocess.DEVNULL
             assert manager.start_kwargs["stdout"] == subprocess.DEVNULL
             assert manager.start_kwargs["stderr"] == subprocess.DEVNULL
-            assert fake_client.loaded_connection_file == "/tmp/fake-kernel.json"
         finally:
             adapter.shutdown()
             adapter.shutdown()  # Idempotent second shutdown

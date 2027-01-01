@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Protocol
+from typing import Any, Protocol
 
 
 class KernelLifecycle(Protocol):
@@ -17,6 +17,10 @@ class KernelLifecycle(Protocol):
         startup_timeout: float = 30.0,
     ) -> str:
         """Start the kernel process and return the path to its Jupyter connection file."""
+        ...
+
+    def create_client(self) -> Any:
+        """Create a kernel client configured by the started manager."""
         ...
 
     def is_alive(self) -> bool:
